@@ -2,7 +2,7 @@
 # UNTESTED: written from the platform docs (nginx + PHP-FPM), not yet deployed.
 FROM php:8.2-fpm
 RUN apt-get update && apt-get install -y nginx && rm -rf /var/lib/apt/lists/* \
-    && docker-php-ext-install pdo pdo_mysql
+    && docker-php-ext-install pdo_mysql
 COPY nginx.conf /etc/nginx/conf.d/default.conf
 COPY start.sh /start.sh
 # Web files only, listed explicitly: the .sql files, README and build files
