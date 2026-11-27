@@ -1,0 +1,2668 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<script>
+/* ===== ZaquiBlock — ZaquiTV's OWN built-in ad guard (owner's design, 2026-11-16) =====
+   Not uBlock, not an extension, no user homework: ZaquiTV ships its own
+   blocker. This script sits in <head> so it boots BEFORE the app script
+   and before a single TMDB poster renders. The blocklist lives in the
+   server DATABASE (table ad_block_hosts) and is served by /api/adblock;
+   the list baked in below is only the offline seed, refreshed from the
+   server on every load and cached for instant boots. The guard patrols
+   the page live: it kills blocklisted popups (window.open), rips out
+   injected ad elements the moment they appear in the DOM, eats
+   blocklisted link clicks, and counts every stop on its badge. The Ad
+   Shield's eaten taps report into the same counter. Honest limit (same
+   as every blocker on Earth): it cannot reach INSIDE a cross-origin
+   player iframe — the shield + this patrol own everything outside it. */
+(function () {
+  var FALLBACK = ['doubleclick.net','googlesyndication.com','googleadservices.com','adservice.google.com','ads.google.com','pagead2.googlesyndication.com','adnxs.com','criteo.com','outbrain.com','taboola.com','popads.net','popcash.net','adcash.com','propellerads.com','propellerads','adsterra.com','exoclick.com','juicyads.com','trafficjunky.com','adxcore.com','revcontent.com','mgid.com','zedo.com','smartadserver.com','pubmatic.com','rubiconproject.com','openx.net','moatads.com','scorecardresearch.com','quantserve.com','adsrvr.org','adform.net','advertising.com','bidswitch.net','casalemedia.com','crwdcntrl.net','mathtag.com','bluekai.com','addthis.com','sharethis.com','popunder','clickadu.com','hilltopads.com','ad-maven.com','popmyads.com','onclkds.com','pushpush.net','pushads','onclickads.net','boxofwhisper.com','acidaldimin.qpon','profitableratecpm.com','effectivecpmgate.com','highperformanceformat.com','monetag.com','clickadilla.com','directrev.com','a-ads.com','galaksion.com','evadav.com','adnium.com','wwwpromoter.com','networkad.net','bidvertiser.com','clickaine.com','richpush.com','misslk.com'];
+  var ALLOW = ['vidfast.vc','goldenkite.top','echonorth.top','ivoryroom.top','jadebear.top','googlevideo.com','youtube.com','ytimg.com','googleapis.com','gstatic.com','cloudflare.com'];
+  var hosts = {}, allowSet = {};
+  function fillSet(set, list) { if (!list) return; for (var i = 0; i < list.length; i++) { var h = String(list[i] || '').toLowerCase().replace(/^www\./, ''); if (h) set[h] = 1; } }
+  function addHosts(list) { fillSet(hosts, list); }
+  fillSet(allowSet, ALLOW);
+  try { addHosts(JSON.parse(localStorage.getItem('zaquiblock_hosts') || '[]')); } catch (e) {}
+  addHosts(FALLBACK);
+  function hostOf(u) { try { return new URL(u, location.href).hostname.toLowerCase(); } catch (e) { return ''; } }
+  /* Label-walk matching: check the host, then its parent, then its
+     grandparent — a rule covers everything under it, and this stays
+     fast even with thousands of domains on the list. */
+  function walk(h, set) { while (h) { if (set[h]) return true; var p = h.indexOf('.'); if (p < 0) return false; h = h.slice(p + 1); } return false; }
+  function isAd(u) { if (!u || String(u).indexOf('http') !== 0) return false; var h = hostOf(u); if (!h) return false; if (walk(h, allowSet)) return false; return walk(h, hosts); }
+  var blocked = 0, badge = null;
+  function paint() { if (badge) badge.textContent = '🛡️ ZaquiBlock · ' + blocked + ' stopped'; }
+  function note() { blocked++; paint(); if (badge) { badge.style.transform = 'scale(1.18)'; setTimeout(function () { badge.style.transform = 'scale(1)'; }, 160); } }
+  var realOpen = window.open;
+  window.open = function (url) { if (url && isAd(url)) { note(); return null; } return realOpen.apply(window, arguments); };
+  function checkEl(el) {
+    if (!el || el.nodeType !== 1 || el.id === 'playerFrame' || el.id === 'adShield' || el.id === 'zbBadge') return;
+    var u = el.getAttribute ? (el.getAttribute('src') || el.getAttribute('href') || el.getAttribute('data')) : null;
+    if (u && isAd(u)) { try { el.remove(); } catch (e) { if (el.parentNode) el.parentNode.removeChild(el); } note(); return; }
+    if (el.querySelectorAll) { var kids = el.querySelectorAll('iframe[src],script[src],img[src],a[href],link[href],embed[src],object[data]'); for (var i = 0; i < kids.length; i++) checkEl(kids[i]); }
+  }
+  new MutationObserver(function (muts) {
+    for (var i = 0; i < muts.length; i++) { var m = muts[i];
+      if (m.type === 'attributes') checkEl(m.target);
+      else if (m.addedNodes) for (var j = 0; j < m.addedNodes.length; j++) checkEl(m.addedNodes[j]);
+    }
+  }).observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['src', 'href'] });
+  document.addEventListener('click', function (ev) {
+    var a = ev.target && ev.target.closest ? ev.target.closest('a[href]') : null;
+    if (a && isAd(a.href)) { ev.preventDefault(); ev.stopPropagation(); note(); }
+  }, true);
+  function makeBadge() {
+    if (document.getElementById('zbBadge') || !document.body) return;
+    badge = document.createElement('div'); badge.id = 'zbBadge';
+    badge.style.cssText = 'position:fixed;left:10px;bottom:10px;z-index:9998;background:rgba(5,5,8,.85);border:1px solid #00E5FF;color:#00E5FF;padding:5px 11px;border-radius:999px;font-size:12px;pointer-events:none;transition:transform .15s ease;';
+    document.body.appendChild(badge); paint();
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', makeBadge); else makeBadge();
+  fetch('/api/adblock').then(function (r) { return r.json(); }).then(function (d) {
+    if (d && d.hosts && d.hosts.length) { hosts = {}; addHosts(d.hosts); if (d.allowSuffixes && d.allowSuffixes.length) { ALLOW = d.allowSuffixes; allowSet = {}; fillSet(allowSet, ALLOW); } try { localStorage.setItem('zaquiblock_hosts', JSON.stringify(d.hosts)); } catch (e) {} }
+  }).catch(function () {});
+  window.ZaquiBlock = { note: note, isAd: isAd, count: function () { return blocked; } };
+})();
+</script>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ZaquiTV Web</title>
+<link rel="manifest" href="manifest.json">
+<meta name="theme-color" content="#050508">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="ZaquiTV">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
+<link rel="icon" type="image/png" sizes="512x512" href="icon-512.png">
+<script src="https://cdn.jsdelivr.net/npm/hls.js@1"></script>
+<script src="https://cdn.jsdelivr.net/npm/dashjs@4/dist/dash.all.min.js"></script>
+<style>
+  :root { --neon: #00E5FF; --red: #FF2D55; --bg: #050508; --panel: #0d0d16; }
+  * { box-sizing: border-box; }
+  body {
+    background: var(--bg);
+    color: #fff;
+    font-family: system-ui, -apple-system, sans-serif;
+    max-width: 1150px;
+    margin: 0 auto;
+    padding: 24px;
+  }
+  h1 {
+    font-size: 52px;
+    margin: 0;
+    letter-spacing: 2px;
+    color: #fff;
+    text-shadow: 0 0 12px var(--neon), 0 0 42px var(--neon);
+  }
+  h1 span { color: var(--red); text-shadow: 0 0 12px var(--red), 0 0 42px var(--red); }
+  .subtitle { font-size: 20px; color: #ccc; margin: 8px 0 24px 0; }
+  .topbar { display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 12px; }
+  .langbar { display: flex; gap: 10px; }
+  input[type="text"], input[type="password"], input[type="tel"] {
+    font-size: 21px;
+    padding: 14px;
+    width: 100%;
+    max-width: 600px;
+    border-radius: 12px;
+    border: 2px solid #333;
+    background: #14141f;
+    color: #fff;
+    margin: 6px 0;
+  }
+  button {
+    font-size: 20px;
+    padding: 14px 22px;
+    border-radius: 12px;
+    background: #1a1a28;
+    color: #fff;
+    border: 2px solid #333;
+    cursor: pointer;
+    margin: 6px 6px 6px 0;
+  }
+  button:focus, button:hover, input:focus {
+    outline: 3px solid var(--neon);
+    border-color: var(--neon);
+    box-shadow: 0 0 18px rgba(0, 229, 255, 0.45);
+  }
+  button.primary {
+    background: var(--neon);
+    color: #000;
+    font-weight: bold;
+    border-color: var(--neon);
+    box-shadow: 0 0 22px rgba(0, 229, 255, 0.6);
+  }
+  button.tab.active, button.season.active {
+    background: var(--neon);
+    color: #000;
+    font-weight: bold;
+    border-color: var(--neon);
+  }
+  button.danger { border-color: var(--red); color: #fff; }
+  .card {
+    background: var(--panel);
+    border: 2px solid #22222e;
+    border-radius: 14px;
+    padding: 22px;
+    margin: 18px 0;
+    box-shadow: 0 0 24px rgba(0, 229, 255, 0.12);
+  }
+  #status, .status { font-size: 20px; color: #ccc; margin: 16px 0; }
+  .error { color: var(--red); font-size: 20px; margin: 12px 0; }
+  .ok { color: var(--neon); font-size: 20px; margin: 12px 0; }
+  #grid, #movieGrid, #favsGrid {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 16px;
+    margin-top: 16px;
+  }
+  .mediacard {
+    width: 180px;
+    padding: 0 0 12px 0;
+    text-align: left;
+    overflow: hidden;
+    background: #14141f;
+  }
+  .mediacard img { width: 100%; display: block; }
+  .mediacard .noposter {
+    height: 260px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: #22222e;
+    font-size: 20px;
+    padding: 12px;
+    text-align: center;
+  }
+  .mediacard span { display: block; font-size: 18px; font-weight: bold; padding: 10px 10px 0 10px; }
+  .mediacard small { display: block; color: #aaa; font-size: 16px; padding: 4px 10px 0 10px; }
+  .detail { display: flex; gap: 24px; align-items: flex-start; flex-wrap: wrap; }
+  .detail img { width: 210px; border-radius: 12px; }
+  .detail h2 { font-size: 34px; margin: 0 0 8px 0; }
+  .detail p { font-size: 19px; color: #ccc; line-height: 1.5; max-width: 650px; }
+  .seasonrow, .tabrow { display: flex; flex-wrap: wrap; gap: 12px; margin: 20px 0; }
+  .episode {
+    display: block;
+    width: 100%;
+    text-align: left;
+    margin: 8px 0;
+    background: #14141f;
+  }
+  .episode small { color: #aaa; font-size: 16px; }
+  .notice {
+    background: #2a0d16;
+    border: 2px solid var(--red);
+    padding: 16px;
+    border-radius: 12px;
+    font-size: 20px;
+    margin: 20px 0;
+  }
+  #liveVideo, #vodVideo { width: 100%; max-height: 520px; background: #000; border-radius: 12px; display: none; margin: 16px 0; }
+  /* TV remote navigation: a big, obvious focus ring, not a faint outline. */
+  button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible { outline: 3px solid #00E5FF; outline-offset: 3px; }
+  .channel small { color: #9beaff; font-size: 16px; }
+  select {
+    font-size: 20px;
+    padding: 12px;
+    border-radius: 12px;
+    background: #14141f;
+    color: #fff;
+    border: 2px solid #333;
+    max-width: 600px;
+    width: 100%;
+  }
+  .channel {
+    display: block;
+    width: 100%;
+    text-align: left;
+    margin: 6px 0;
+    background: #14141f;
+    font-size: 19px;
+  }
+  .channel img { height: 28px; vertical-align: middle; margin-right: 10px; }
+  .footer { margin-top: 40px; font-size: 17px; color: #888; }
+  .copyright { margin: 40px 0 8px 0; font-size: 16px; color: #888; text-align: center; }
+  .recentrow { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin: 16px 0; }
+  .recentrow .label { font-size: 20px; font-weight: bold; }
+  .hidden { display: none !important; }
+  /* ---- Upgrade: nicer + responsive for any device (merged into user's file, no logic changed) ---- */
+  body { background: radial-gradient(1200px 600px at 20% -10%, rgba(0,229,255,0.12), transparent 60%), radial-gradient(1000px 500px at 90% 0%, rgba(255,45,85,0.10), transparent 60%), var(--bg); }
+  h1 { font-size: clamp(34px, 8vw, 52px); }
+  .card { box-shadow: 0 0 24px rgba(0,229,255,0.12), 0 8px 30px rgba(0,0,0,0.45); }
+  form.searchbar { display: flex; gap: 10px; align-items: stretch; position: sticky; top: 0; z-index: 20; background: rgba(5,5,8,0.92); backdrop-filter: blur(6px); padding: 10px 0; margin: 0 -4px; }
+  form.searchbar input { flex: 1 1 auto; min-width: 0; margin: 0; }
+  form.searchbar button { flex: 0 0 auto; margin: 0; white-space: nowrap; }
+  form.searchbar button.clearbtn { background: #1a1a28; }
+  #grid, #movieGrid, #favsGrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 16px; }
+  .mediacard { width: auto; border-radius: 14px; border: 2px solid #22222e; transition: transform 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease; }
+  .mediacard:hover, .mediacard:focus { transform: translateY(-4px); border-color: var(--neon); box-shadow: 0 0 22px rgba(0,229,255,0.35); }
+  .mediacard img { border-radius: 12px 12px 0 0; aspect-ratio: 2 / 3; object-fit: cover; }
+  .detail img { max-width: 100%; height: auto; }
+  @media (max-width: 600px) {
+    body { padding: 12px; }
+    .card { padding: 14px; }
+    button { font-size: 18px; padding: 12px 16px; }
+    input[type="text"], input[type="password"], input[type="tel"] { font-size: 18px; padding: 12px; }
+    #grid, #movieGrid, #favsGrid { grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 10px; }
+    .mediacard span { font-size: 16px; }
+    .detail { gap: 14px; }
+    .detail img { width: 140px; }
+    .detail h2 { font-size: 26px; }
+    .detail p { font-size: 17px; }
+  }
+  @media (min-width: 1400px) {
+    body { max-width: 1350px; }
+    #grid, #movieGrid, #favsGrid { grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); }
+  }
+  /* ===== SPLASH SCREEN (2026-11-10) — 5s Loading, then Welcome ===== */
+  #splash { position: fixed; inset: 0; z-index: 9999; background: #050508; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 24px; transition: opacity .5s; cursor: pointer; }
+  #splash.fade-out { opacity: 0; pointer-events: none; }
+  .splash-logo { font-size: 52px; letter-spacing: 2px; color: #fff; text-shadow: 0 0 12px #00E5FF, 0 0 42px #00E5FF; font-weight: bold; }
+  .splash-logo span { color: #FF2D55; text-shadow: 0 0 12px #FF2D55, 0 0 42px #FF2D55; }
+  .spinner { width: 48px; height: 48px; border: 5px solid #22222e; border-top-color: #00E5FF; border-radius: 50%; animation: spin 1s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  #splashText { font-size: 22px; color: #ccc; }
+  /* ===== LOW RAM MODE (2026-11-10) — posters stay, just smaller; no glow/shadows, no animations ===== */
+  body.lowram * { animation: none !important; transition: none !important; box-shadow: none !important; text-shadow: none !important; }
+  body.lowram #splashSpinner { animation: spin 1s linear infinite !important; }
+</style>
+</head>
+<body>
+
+<!-- ============ SPLASH SCREEN (2026-11-10) — Loading 5s, then Welcome to ZaquiTV Web. Tap to skip ============ -->
+<div id="splash" onclick="skipSplash()">
+  <div class="splash-logo">ZAQUI<span>TV</span> WEB</div>
+  <div class="spinner" id="splashSpinner"></div>
+  <div id="splashText">Loading</div>
+  <div style="font-size:16px;color:#888;">Tap to skip</div>
+</div>
+
+<div class="topbar">
+  <div>
+    <h1>ZAQUI<span>TV</span> WEB</h1>
+    <div class="subtitle" data-i18n="subtitle">Busca un programa, elige una temporada, elige un episodio. Sin IDs, sin números que escribir.</div>
+  </div>
+  <div class="langbar">
+    <button type="button" onclick="setLang('en')">English</button>
+    <button type="button" onclick="setLang('es')">Español</button>
+    <button type="button" onclick="document.getElementById('devicesList').classList.toggle('hidden')">📺 Supported Devices</button>
+    <button type="button" id="lowRamBtn" onclick="toggleLowRam()">🪫 Low RAM: OFF</button>
+  </div>
+</div>
+
+<!-- ============ ZSATC CLOUD SECURITY STATEMENT (2026-11-17, owner's words — always visible, no button) ============ -->
+<div class="card" style="margin-bottom:16px;border:2px solid #00E5FF;text-align:center;">
+  <div style="font-size:20px;font-weight:bold;">🛡️ Protected by ZSATC Cloud Security</div>
+  <div style="font-size:17px;margin-top:8px;line-height:1.5;">Don't worry — ZaquiBlock already blocked that ad. Click it and nothing happens. ZaquiTV is protected under ZSATC Cloud Security's watch, so no ad can harm your device. ZSATC Cloud Security will destroy them.</div>
+  <div style="font-size:17px;margin-top:8px;line-height:1.5;">And a warning to the ad networks: cause any harm and your whole ad network will be reported and taken down IMMEDIATELY. So if any ad website owners are reading this: YOU ARE OUT OF ZAQUITV.</div>
+  <div style="font-size:16px;margin-top:12px;line-height:1.5;color:#ccc;">No te preocupes — ZaquiBlock ya bloqueó ese anuncio. Haz clic y no pasa nada. ZaquiTV está protegido bajo la vigilancia de ZSATC Cloud Security, así que ningún anuncio puede dañar tu dispositivo. ZSATC Cloud Security los destruirá. Y una advertencia a las redes de anuncios: si causan algún daño, toda su red será reportada y eliminada INMEDIATAMENTE. Si algún dueño de un sitio de anuncios está leyendo esto: ESTÁS FUERA DE ZAQUITV.</div>
+</div>
+
+<!-- ============ TECH SUPPORT (front of page, 2026-11-02) ============ -->
+<div class="card" style="margin-bottom:16px;text-align:center;">
+  <div style="font-size:18px;">Tech Support</div>
+  <div style="font-size:18px;margin-top:6px;">Phone: <a href="tel:+19146202485" style="color:#00E5FF;">+1 (914) 620-2485</a> &nbsp;|&nbsp; Email: <a href="mailto:zaquitvwebsupport@gmail.com" style="color:#00E5FF;">zaquitvwebsupport@gmail.com</a></div>
+</div>
+
+<!-- ============ SUPPORTED DEVICES (2026-11-05, one button in the topbar like English/Español, list opens below) ============ -->
+<div id="devicesList" class="card hidden" style="margin-bottom:16px;border:2px solid #ff2d55;text-align:left;font-size:16px;line-height:1.6;">
+  <div style="font-size:20px;font-weight:bold;">Supported Devices / Dispositivos compatibles</div>
+  <div style="margin-top:6px;">ZaquiTV Web in a browser only, not the apps.</div>
+  <div style="margin-top:10px;"><b>Windows PC (Chrome / Edge): Works</b><br>Reason: Best for web, login, movies, shows, Live TV, and downloads work.</div>
+  <div style="margin-top:8px;"><b>Windows PC (Firefox): Partial</b><br>Reason: Watching works, but Firefox has no file picker, so downloads can't save to disk.</div>
+  <div style="margin-top:8px;"><b>Mac (Safari / Chrome): Works</b><br>Reason: Web page works in the browser, no Mac app needed.</div>
+  <div style="margin-top:8px;"><b>Fire TV (Silk browser): Works</b><br>Reason: ZaquiTV Web works in Silk, D-pad navigable.</div>
+  <div style="margin-top:8px;"><b>Android phone (Chrome): Works</b><br>Reason: Web page, watching, and downloads work.</div>
+  <div style="margin-top:8px;"><b>Samsung phone (Chrome / Samsung Internet): Works</b><br>Reason: Android phone browser, web works.</div>
+  <div style="margin-top:8px;"><b>Xbox (Edge): Works</b><br>Reason: Edge is Xbox's browser, so ZaquiTV Web in Edge is how you use it on Xbox.</div>
+  <div style="margin-top:8px;"><b>iPhone (Safari / Chrome): Partial</b><br>Reason: Watching works, downloads are OPFS only and the phone sleeps and pauses Safari.</div>
+  <div style="margin-top:8px;"><b>Android TV / Google TV (browser): Partial</b><br>Reason: No built-in browser like Silk on most Android TVs.</div>
+  <div style="margin-top:8px;"><b style="color:#ff2d55;">Samsung TV: Unsupported</b><br>Reason: Freezes on movies and crashes on VidFast ads.<br>Note: We are working on support for it.</div>
+  <div style="margin-top:8px;"><b>LG TV (webOS browser): Unsupported</b><br>Reason: Not tested, and it would have the same VidFast ad problem as Samsung TV.<br>Note: We are working on support for it.</div>
+  <div style="margin-top:8px;"><b>PlayStation (browser): Unsupported</b><br>Reason: PlayStation browser is too limited, VidFast video is not reliable there.</div>
+  <div style="margin-top:8px;"><b>Roku TV: Unsupported</b><br>Reason: No real web browser on Roku to open ZaquiTV Web in.</div>
+</div>
+
+<!-- ============ LOGIN ============ -->
+<div id="loginView">
+  <div class="card">
+    <h2 data-i18n="loginTitle" style="margin-top:0;">Iniciar sesión</h2>
+    <form id="loginForm">
+      <input type="text" id="loginUser" data-i18n-ph="userPh" placeholder="Usuario" autocomplete="username"><br>
+      <input type="password" id="loginPass" data-i18n-ph="passPh" placeholder="Contraseña" autocomplete="current-password"><br>
+      <button type="button" class="primary" onclick="doLogin()" data-i18n="loginBtn">Entrar</button>
+    </form>
+    <div id="loginMsg" class="status"></div>
+    <div style="font-size:17px;color:#888;" data-i18n="wakeNote">Si el servidor acaba de despertar, espera un minuto e inténtalo de nuevo. El plan gratis duerme cuando nadie lo usa.</div>
+    <hr style="border-color:#22222e;margin:24px 0;">
+    <button type="button" onclick="toggleRequest()" data-i18n="requestBtn">Pedir una cuenta</button>
+    <div id="requestForm" class="hidden">
+      <form id="reqForm">
+        <input type="text" id="reqUser" data-i18n-ph="userPh" placeholder="Usuario"><br>
+        <input type="password" id="reqPass" data-i18n-ph="passPh" placeholder="Contraseña"><br>
+        <input type="text" id="reqName" data-i18n-ph="namePh" placeholder="Nombre"><br>
+        <input type="tel" id="reqPhone" data-i18n-ph="phonePh" placeholder="Teléfono (obligatorio)"><br>
+        <input type="text" id="reqNote" data-i18n-ph="notePh" placeholder="Nota (opcional)"><br>
+        <button type="button" class="primary" onclick="doRequest()" data-i18n="sendReqBtn">Enviar solicitud</button>
+      </form>
+      <div id="reqMsg" class="status"></div>
+    </div>
+  </div>
+</div>
+
+<!-- ============ APP ============ -->
+<div id="appView" class="hidden">
+  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;">
+    <div style="font-size:20px;"><span data-i18n="hello">Hola</span>, <b id="whoName"></b></div>
+    <button type="button" class="danger" onclick="doLogout()" data-i18n="logoutBtn">Cerrar sesión</button>
+  </div>
+  <!-- MY ACCOUNT (2026-11-05): now a tab button, not always open — main page is shorter. Tap My account to open it. -->
+  <div id="accountPanel" class="card hidden" style="margin:16px 0;">
+    <h3 data-i18n="accountTitle" style="margin-top:0;">Mi cuenta</h3>
+    <div style="font-size:17px;font-weight:bold;" data-i18n="accountDetails">Cambiar mis datos</div>
+    <input type="text" id="acctName" data-i18n-ph="namePh" placeholder="Nombre"><br>
+    <input type="tel" id="acctPhone" data-i18n-ph="phonePh" placeholder="Teléfono (obligatorio)"><br>
+    <button type="button" class="primary" onclick="doUpdateAccount()" data-i18n="updateDetailsBtn">Guardar datos</button>
+    <hr style="border-color:#22222e;margin:16px 0;">
+    <div style="font-size:17px;font-weight:bold;" data-i18n="changePassTitle">Cambiar contraseña</div>
+    <input type="password" id="acctCurrentPass" data-i18n-ph="currentPassPh" placeholder="Contraseña actual" autocomplete="current-password"><br>
+    <input type="password" id="acctNewPass" data-i18n-ph="newPassPh" placeholder="Nueva contraseña" autocomplete="new-password"><br>
+    <input type="password" id="acctConfirmPass" data-i18n-ph="confirmPassPh" placeholder="Confirmar nueva contraseña" autocomplete="new-password"><br>
+    <button type="button" class="primary" onclick="doChangePassword()" data-i18n="changePassBtn">Cambiar contraseña</button>
+    <div id="acctMsg" class="status"></div>
+  </div>
+
+  <div class="tabrow">
+    <button type="button" class="tab active" data-tab="shows" onclick="showTab('shows')" data-i18n="tabShows">Programas</button>
+    <button type="button" class="tab" data-tab="movies" onclick="showTab('movies')" data-i18n="tabMovies">Películas</button>
+    <button type="button" class="tab" data-tab="live" onclick="showTab('live')" data-i18n="tabLive">TV en vivo</button>
+    <button type="button" class="tab" data-tab="vod" onclick="showTab('vod')" data-i18n="tabVod">VOD Pluto</button>
+    <button type="button" class="tab" data-tab="favs" onclick="showTab('favs')" data-i18n="tabFavs">Favoritos</button>
+    <button type="button" class="tab" data-tab="account" onclick="showTab('account')" data-i18n="accountTitle">Mi cuenta</button>
+  </div>
+
+
+  <div id="recentRow" class="recentrow hidden">
+    <span class="label" data-i18n="recentTitle">Seguir viendo</span>
+    <span id="recentBtns" style="display:flex;flex-wrap:wrap;gap:12px;"></span>
+    <button type="button" onclick="clearRecent()" data-i18n="clearRecent">Limpiar</button>
+  </div>
+
+  <!-- SHOWS -->
+  <div id="showsPanel">
+    <form id="showSearchForm" class="searchbar">
+      <input type="text" id="showQ" data-i18n-ph="showSearchPh" placeholder="Busca un programa..." enterkeyhint="search">
+      <button type="button" class="clearbtn" onclick="clearShowSearch()" data-i18n="clearSearchBtn" title="Clear search">✕</button>
+      <button type="button" class="primary" onclick="searchShows()" data-i18n="searchBtn">Buscar</button>
+    </form>
+    <div id="showCats" class="seasonrow"></div>
+    <div id="showStatus" class="status"></div>
+    <div id="showGridWrap">
+      <div id="grid"></div>
+    </div>
+    <div id="showDetail" class="hidden">
+      <button type="button" onclick="backToShowGrid()" data-i18n="backBtn">← Volver</button>
+      <div class="detail" style="margin-top:20px;">
+        <div id="showPoster"></div>
+        <div>
+          <h2 id="showName"></h2>
+          <p id="showSummary"></p>
+          <button type="button" id="showFavBtn" onclick="toggleShowFav()">Añadir a favoritos</button>
+          <div id="showExtra" style="margin-top:12px;font-size:18px;"></div>
+          <div id="nextEpRow" style="margin-top:12px;"></div>
+        </div>
+      </div>
+      <div id="seasons" class="seasonrow"></div>
+      <div id="episodes"></div>
+    </div>
+  </div>
+
+  <!-- MOVIES -->
+  <div id="moviesPanel" class="hidden">
+    <form id="movieSearchForm" class="searchbar">
+      <input type="text" id="movieQ" data-i18n-ph="movieSearchPh" placeholder="Busca una película..." enterkeyhint="search">
+      <button type="button" class="clearbtn" onclick="clearMovieSearch()" data-i18n="clearSearchBtn" title="Clear search">✕</button>
+      <button type="button" class="primary" onclick="searchMovies()" data-i18n="searchBtn">Buscar</button>
+    </form>
+    <div id="movieCats" class="seasonrow"></div>
+    <div style="margin:8px 0;display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+      <label for="movieYear" style="font-size:18px;">Year / Año:</label>
+      <select id="movieYear" onchange="onMovieYearChange()"></select>
+    </div>
+    <div id="movieStatus" class="status"></div>
+    <div id="movieGridWrap">
+      <div id="movieGrid"></div>
+    </div>
+    <div id="movieDetail" class="hidden">
+      <button type="button" onclick="backToMovieGrid()" data-i18n="backBtn">← Volver</button>
+      <div class="detail" style="margin-top:20px;">
+        <div id="moviePoster"></div>
+        <div>
+          <h2 id="movieName"></h2>
+          <p id="movieSummary"></p>
+          <div id="movieExtra" style="margin-top:12px;font-size:18px;"></div>
+          <button type="button" class="primary" id="moviePlayBtn" data-i18n="playBtn">▶ Ver</button>
+          <button type="button" id="movieDownloadBtn" data-i18n="downloadBtn" onclick="downloadMovie()">⬇ Descargar</button>
+          <button type="button" id="movieFavBtn" onclick="toggleMovieFav()">Añadir a favoritos</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- LIVE TV -->
+  <div id="livePanel" class="hidden">
+    <div id="liveSourceRow" style="display:flex;flex-wrap:wrap;gap:12px;margin-bottom:12px;">
+      <button type="button" class="season active" data-source="iptv" onclick="setLiveSource('iptv')">IPTV</button>
+      <button type="button" class="season" data-source="noniptv" onclick="setLiveSource('noniptv')">Non-IPTV Channels</button>
+    </div>
+    <div id="liveStatus" class="status"></div>
+    <video id="liveVideo" controls playsinline></video>
+    <div id="nowPlaying" style="font-size:20px;margin:8px 0;"></div>
+    <button type="button" onclick="setLiveMode('all')" data-i18n="allBtn">Todos</button>
+    <button type="button" onclick="setLiveMode('news')" data-i18n="newsBtn">Noticias en español</button><br><br>
+    <select id="groupSelect" onchange="renderChannels()"></select><br><br>
+    <input type="text" id="channelFilter" data-i18n-ph="channelFilterPh" placeholder="Filtrar canales..." oninput="renderChannels()"><br>
+    <div id="channelList"></div>
+    <div id="nonIptvNote" class="hidden" style="font-size:22px;font-weight:bold;text-align:center;margin:24px 0;color:#00E5FF;text-shadow:0 0 12px #00E5FF;">Telemundo is Here</div>
+  </div>
+
+  <!-- VOD (Pluto TV on-demand movies, same OwnerPlugins repo as Pluto live) -->
+  <div id="vodPanel" class="hidden">
+    <div id="vodStatus" class="status"></div>
+    <video id="vodVideo" controls playsinline></video>
+    <div id="vodNowPlaying" style="font-size:20px;margin:8px 0;"></div>
+    <select id="vodGroupSelect" onchange="renderVod()"></select><br><br>
+    <input type="text" id="vodFilter" data-i18n-ph="vodFilterPh" placeholder="Buscar película..." oninput="renderVod()"><br>
+    <div id="vodList"></div>
+  </div>
+
+  <!-- FAVORITES -->
+  <div id="favsPanel" class="hidden">
+    <div id="favsStatus" class="status"></div>
+    <div id="favsGridWrap">
+      <div id="favsGrid"></div>
+    </div>
+  </div>
+
+  <!-- SEARCH ALL RESULTS -->
+  <div id="allPanel" class="hidden">
+    <button type="button" onclick="backFromAll()">← Volver</button>
+    <div id="allStatus" class="status"></div>
+    <h3 data-i18n="tabMovies">Películas</h3>
+    <div id="allMovieGrid"></div>
+    <h3 data-i18n="tabShows">Programas</h3>
+    <div id="allShowGrid"></div>
+  </div>
+
+  <!-- DOWNLOAD + m4s -> MP4 CONVERTER (2026-10-31, free) -->
+  <div id="downloadPanel" class="hidden" style="border:2px solid #00E5FF;border-radius:12px;padding:16px;margin:20px 0;">
+    <h3 style="margin-top:0;">Download</h3>
+    <div id="dlTitle" style="font-size:20px;margin-bottom:8px;"></div>
+    <div id="dlStatus" style="font-size:18px;margin-bottom:8px;"></div>
+    <div style="background:#222;border-radius:8px;height:24px;overflow:hidden;margin-bottom:8px;">
+      <div id="dlBar" style="background:#00E5FF;height:100%;width:0%;"></div>
+    </div>
+    <div id="dlMovieTime" style="font-size:18px;margin-bottom:4px;"></div>
+    <div id="dlEta" style="font-size:18px;margin-bottom:4px;"></div>
+    <div id="dlDetail" style="font-size:16px;color:#aaa;margin-bottom:12px;"></div>
+    <input type="text" id="dlManifest" placeholder="Paste a .m3u8 or .mpd link here to use the built-in converter" style="width:100%;padding:8px;font-size:16px;">
+    <div style="margin-top:16px;">
+      <div style="font-size:18px;margin-bottom:8px;">Pick a quality - this controls the browser/server download AND builds the ffmpeg command:</div>
+      <div style="display:flex;flex-wrap:wrap;gap:12px;">
+        <button type="button" onclick="showFfmpegCommand('2160p')">2160p (4K)</button>
+        <button type="button" onclick="showFfmpegCommand('1080p')">1080p (HD)</button>
+        <button type="button" onclick="showFfmpegCommand('720p')">720p (HD)</button>
+        <button type="button" onclick="showFfmpegCommand('480p')">480p (SD)</button>
+      </div>
+      <textarea id="dlFfmpeg" readonly style="display:none;width:100%;height:90px;padding:8px;font-size:15px;margin-top:12px;"></textarea>
+      <div style="margin-top:8px;display:flex;gap:12px;">
+        <button type="button" id="dlCopyFfmpeg" onclick="copyFfmpegCommand()" style="display:none;">Copy ffmpeg command</button>
+      </div>
+      <div id="dlFfmpegNote" style="font-size:16px;color:#888;margin-top:8px;"></div>
+    </div>
+    <div style="margin-top:12px;display:flex;flex-wrap:wrap;gap:12px;">
+      <button type="button" class="primary" onclick="startDownloadConvert()">Start download + convert</button>
+      <button type="button" onclick="startDownloadViaProxy()">Download via server (phone, no PC)</button>
+      <button type="button" onclick="cancelDownloadConvert()">Cancel</button>
+      <a id="dlSave" href="#" download="movie.mp4" style="display:none;color:#00E5FF;font-size:18px;">Save MP4</a>
+      <a id="dlVidFast" href="#" target="_blank" rel="noopener" style="color:#00E5FF;font-size:18px;">Open VidFast (use its download button)</a>
+      <button type="button" onclick="closeDownloadPanel()">Close</button>
+    </div>
+    <div style="font-size:16px;color:#888;margin-top:12px;">Free, no payment. Browser download: paste a direct .m3u8 link and try Start download + convert - VidFast CDNs often 403 browser fetches (Origin check, cannot be spoofed in a browser). Working route, proven 2026-10-31 on No Way Home: pick a quality above, copy the ffmpeg command, paste it in PowerShell on your PC, it downloads that quality to D: and muxes to MP4. If a stream splits audio and video, the result may be video-only.</div>
+  </div>
+
+  <!-- PLAYER (iframe: VidFast loads INSIDE the page, nobody exits out) -->
+  <div id="playerView" class="hidden">
+    <button type="button" onclick="closePlayer()" data-i18n="backBtn">← Volver</button>
+    <div id="playerTitle" style="font-size:22px;margin:14px 0;"></div>
+    <div id="sourceRow" class="seasonrow hidden">
+      <span style="font-size:20px;font-weight:bold;" data-i18n="sourceLabel">Fuente:</span>
+      <span id="sourceBtns" style="display:flex;flex-wrap:wrap;gap:12px;"></span>
+    </div>
+    <div id="playerWrap" style="position:relative;">
+      <iframe id="playerFrame" src="" allowfullscreen allow="autoplay; fullscreen; encrypted-media; picture-in-picture" style="width:100%;height:70vh;border:2px solid #00E5FF;border-radius:12px;background:#000;display:block;"></iframe>
+      <div id="adShield" onclick="trapAdClick(event)" style="position:absolute;inset:0;z-index:6;cursor:pointer;border-radius:12px;">
+        <div id="adShieldChip" data-i18n="shieldHint" style="position:absolute;left:50%;bottom:14px;transform:translateX(-50%);background:rgba(5,5,8,0.88);border:1px solid #00E5FF;color:#00E5FF;padding:8px 14px;border-radius:999px;font-size:15px;white-space:nowrap;">🛡️ ZaquiBlock: first tap is blocked — tap again to play</div>
+      </div>
+    </div>
+    <div style="margin-top:12px;"><a id="playerFallback" href="#" target="_blank" rel="noopener" style="color:#00E5FF;font-size:18px;" data-i18n="openNewTab">Abrir en una pestaña nueva</a></div>
+    <div style="margin-top:12px;"><button type="button" data-i18n="downloadBtn" onclick="downloadCurrentPlayer()">⬇ Descargar</button></div>
+  </div>
+
+  <div class="footer" data-i18n="footer">La reproducción usa VidFast, que ofrece hasta 4K cuando está disponible. La calidad se elige en el reproductor de VidFast. Sin cuentas de streaming, sin IDs que escribir.</div>
+</div>
+
+<script>
+  // ===== CONFIG: change this line if the new Render service gets a different name =====
+  var API_BASE = ""; // same-origin on EthioDeploy — backend lives at this same address. Pages copy: set this to 'https://<your-slug>.ethiodeploy.app'. Do NOT add /zaquitv-api.php here — fetch() adds /api/login etc. after this base, and the server rewrites /api/* to zaquitv-api.php.
+
+  // ===== SPLASH SCREEN (2026-11-10) =====
+  // Loading + spinner for 5 seconds, then "Welcome to ZaquiTV Web.",
+  // then fade out 1.5s later. Tap the splash to skip it early.
+  var splashDone = false;
+  function hideSplash() {
+    if (splashDone) return; splashDone = true;
+    var s = document.getElementById("splash");
+    if (s) { s.classList.add("fade-out"); setTimeout(function () { s.style.display = "none"; }, 550); }
+  }
+  function skipSplash() { hideSplash(); }
+  setTimeout(function () {
+    var txt = document.getElementById("splashText");
+    var spin = document.getElementById("splashSpinner");
+    if (txt) txt.textContent = "Welcome to ZaquiTV Web.";
+    if (spin) spin.style.display = "none";
+    setTimeout(hideSplash, 1500);
+  }, 5000);
+
+  // ===== LOW RAM MODE (2026-11-10) =====
+  // Posters NEVER disappear. They just get smaller, because TMDB posters
+  // come in real sizes only (w342 / w500 / w780 — there is no true 4K poster):
+  //   OFF (normal)  -> w780, the sharpest practical size
+  //   ON (Low RAM)  -> w500, the 1080p tier
+  //   ON + very low RAM -> w342, the 720p tier
+  // RAM estimate — Chromium (Chrome/Edge/Android): navigator.deviceMemory
+  // reports approximate RAM in GB, use it directly.
+  // Safari / WebKit (Safari on iPhone/Mac, AND Chrome on iOS — Chrome on
+  // iOS is WebKit too, not Chromium): Apple gives the browser NO RAM
+  // number at all, deviceMemory is undefined. So on WebKit we estimate
+  // from what it DOES expose: CPU cores + iOS version. Conservative on
+  // purpose — a modern iPhone (16e, 8 GB) must NOT auto-enable.
+  //   iOS < 15, or 2 CPU cores or less -> very low, force ON, 720p tier
+  //   iOS 15 (old iPhone, ~2-3 GB) -> auto ON if you never chose, 1080p tier
+  //   anything newer / can't tell -> no auto, manual button only (it
+  //   always works on Safari, it is just a button + CSS + smaller posters)
+  var ramEstimate = (function () {
+    var dm = (typeof navigator.deviceMemory === "number") ? navigator.deviceMemory : null;
+    if (dm !== null) return { gb: dm, veryLow: dm <= 2, autoOn: dm <= 1, autoOnIfNoChoice: dm <= 2 };
+    var ua = navigator.userAgent || "";
+    var isIOS = /iPhone|iPad|iPod/.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+    var cores = (typeof navigator.hardwareConcurrency === "number") ? navigator.hardwareConcurrency : null;
+    var iosVer = null, m = ua.match(/OS (\d+)_/);
+    if (m) iosVer = parseInt(m[1], 10);
+    if (isIOS && ((iosVer !== null && iosVer < 15) || (cores !== null && cores <= 2))) return { gb: null, veryLow: true, autoOn: true, autoOnIfNoChoice: true, webkit: true };
+    if (isIOS && iosVer !== null && iosVer < 16) return { gb: null, veryLow: false, autoOn: false, autoOnIfNoChoice: true, webkit: true };
+    return { gb: null, veryLow: false, autoOn: false, autoOnIfNoChoice: false, webkit: true };
+  })();
+  function posterUrlFor(url) {
+    if (!url) return "";
+    var size = "w780";
+    if (document.body.classList.contains("lowram")) {
+      size = ramEstimate.veryLow ? "w342" : "w500";
+    }
+    return url.replace(/\/t\/p\/w\d+\//, "/t/p/" + size + "/");
+  }
+  function applyLowRam(on) {
+    document.body.classList.toggle("lowram", !!on);
+    var b = document.getElementById("lowRamBtn");
+    if (b) b.textContent = on ? (ramEstimate.veryLow ? "🪫 Low RAM: ON (720p)" : "🪫 Low RAM: ON") : "🪫 Low RAM: OFF";
+    try { localStorage.setItem("zaquitvweb_lowram", on ? "1" : "0"); } catch (e) {}
+  }
+  function toggleLowRam() {
+    var on = !document.body.classList.contains("lowram");
+    applyLowRam(on);
+    // Re-render the grid you are on from the cached results, so the
+    // poster size changes right away without refetching anything.
+    try {
+      if (currentTab === "shows" && typeof lastShowResults !== "undefined" && lastShowResults) renderShowGrid(lastShowResults, lastShowLabel);
+      else if (currentTab === "movies" && typeof lastMovieResults !== "undefined" && lastMovieResults) renderMovieGrid(lastMovieResults, lastMovieLabel);
+      else if (currentTab === "favs" && typeof renderFavs === "function") renderFavs();
+    } catch (e) {}
+  }
+  try {
+    var savedLowRam = localStorage.getItem("zaquitvweb_lowram");
+    if (ramEstimate.autoOn) applyLowRam(true);
+    else if (savedLowRam === "1") applyLowRam(true);
+    else if (savedLowRam === null && ramEstimate.autoOnIfNoChoice) applyLowRam(true);
+  } catch (e) {}
+  // Live TV playlists. The Pluto link the owner gave is a GitHub BLOB
+  // page — that page is HTML, not a playlist, so the page must fetch the
+  // RAW file instead, or every channel would fail to parse. Fetching raw
+  // every time also keeps Pluto's stitcher tokens fresh (they expire).
+  // Live TV = IPTV only, per user's 2026-10-30 decision to leave it alone
+  // with IPTV. Pluto/Samsung/VOD were left dead (Pluto CORS + stale tokens,
+  // Samsung jmp manifest failure in-browser, VOD OwnerPlugins stale) and
+  // are NOT re-added here. VOD tab remains in the page as built, but is
+  // not a Live source.
+  // LIVE TV MIXED 2026-11-01 CORRECTED: user said NO separate
+  // buttons, ALL playlists are the same thing, MIX them with
+  // IPTV Org into ONE IPTV source. loadLive() fetches every URL
+  // below, parses each, and concatenates the channels into one
+  // list, deduped by URL. A failed list (geo-lock, CORS, dead)
+  // is skipped, it does NOT kill the whole IPTV load.
+  var IPTV_M3U_URLS = [
+    "https://iptv-org.github.io/iptv/index.m3u",
+    "https://pastebin.com/raw/ZzGTySZE",
+    "https://pastebin.com/raw/d5cb3WxW",
+    "https://pastebin.com/raw/jbqA0j82",
+    "https://pastebin.com/raw/ikshwe1W",
+    "https://pastebin.com/raw/pQJ9pFjH",
+    "https://raw.githubusercontent.com/Free-TV/IPTV/master/playlist.m3u8",
+    "https://raw.githubusercontent.com/BuddyChewChew/app-m3u-generator/refs/heads/main/playlists/plutotv_us.m3u",
+    "https://raw.githubusercontent.com/BuddyChewChew/app-m3u-generator/refs/heads/main/playlists/plutotv_all.m3u",
+    "https://apsattv.com/ssungusa.m3u",
+    "https://raw.githubusercontent.com/BuddyChewChew/app-m3u-generator/refs/heads/main/playlists/samsungtvplus_all.m3u",
+    "https://raw.githubusercontent.com/BuddyChewChew/app-m3u-generator/refs/heads/main/playlists/roku_all.m3u",
+    "https://www.apsattv.com/uslg.m3u",
+    "https://raw.githubusercontent.com/BuddyChewChew/app-m3u-generator/refs/heads/main/playlists/tubi_all.m3u",
+    "https://raw.githubusercontent.com/BuddyChewChew/app-m3u-generator/refs/heads/main/playlists/plex_all.m3u",
+    "https://www.apsattv.com/vizio.m3u",
+    "https://www.apsattv.com/whaletvplus_all.m3u",
+    "https://www.apsattv.com/xiaomi.m3u",
+    "https://www.apsattv.com/xumo.m3u",
+    "https://www.apsattv.com/localnow.m3u",
+    "https://www.apsattv.com/rakutentv-uk.m3u",
+    "https://www.apsattv.com/rakuten-fr.m3u",
+    "https://www.apsattv.com/vidaa.m3u",
+    "https://www.apsattv.com/firetv.m3u",
+    "https://www.apsattv.com/tcl.m3u",
+  ];
+  var LIVE_SOURCES = [
+    { key: "iptv", name: "IPTV", url: "https://iptv-org.github.io/iptv/index.m3u" },
+    { key: "noniptv", name: "Non-IPTV Channels", url: "" }
+  ];
+  // NON-IPTV CHANNELS 2026-11-02: iframe-only channels, NOT from any
+  // M3U playlist. Tapping one opens its official page in the existing
+  // player iframe (no sandbox — see player policy note). Add more here
+  // with just a name and an official URL, same pattern.
+  var NONIPTV_CHANNELS = [
+    { name: "Telemundo 47 New York (WNJU)", group: "News", logo: "", url: "https://www.telemundo47.com/" },
+    { name: "Telemundo 51 Miami (WSCV)", group: "News", logo: "", url: "https://www.telemundo51.com/" },
+    { name: "Univision 23 Miami (WLTV)", group: "News", logo: "", url: "https://www.univision.com/local/miami-wltv" },
+    { name: "Telemundo 52 Los Angeles (KVEA)", group: "News", logo: "", url: "https://www.telemundo52.com/" },
+    { name: "Telemundo 44 Chicago (WSNS)", group: "News", logo: "", url: "https://www.telemundochicago.com/" },
+    { name: "Telemundo 39 Dallas (KXTX)", group: "News", logo: "", url: "https://www.telemundo39.com/" },
+    { name: "Telemundo 47 Houston (KTMD)", group: "News", logo: "", url: "https://www.telemundohouston.com/" },
+    { name: "Telemundo 48 San Francisco (KSTS)", group: "News", logo: "", url: "https://www.telemundo48.com/" },
+    { name: "Telemundo 39 Phoenix (KTAZ)", group: "News", logo: "", url: "https://www.telemundoarizona.com/" },
+    { name: "Telemundo 40 Tucson (KHRR)", group: "News", logo: "", url: "https://www.telemundoarizona.com/" },
+    { name: "Telemundo 51 Fresno (KNSO)", group: "News", logo: "", url: "https://www.telemundo51fresno.com/" },
+    { name: "Telemundo 20 San Diego (KUAN)", group: "News", logo: "", url: "https://www.telemundo20.com/" },
+    { name: "Telemundo 33 Sacramento (KCSO)", group: "News", logo: "", url: "https://www.telemundosacramento.com/" },
+    { name: "Telemundo 25 Denver (KDEN)", group: "News", logo: "", url: "https://www.telemundodenver.com/" },
+    { name: "Telemundo Washington DC (WZDC)", group: "News", logo: "", url: "https://www.telemundowashington.com/" },
+    { name: "Telemundo 43 Fort Myers (WWDT)", group: "News", logo: "", url: "https://www.telemundofortmyers.com/" },
+    { name: "Telemundo 31 Orlando (WTMO)", group: "News", logo: "", url: "https://www.telemundo31.com/" },
+    { name: "Telemundo 49 Tampa (WRMD)", group: "News", logo: "", url: "https://www.telemundotampa.com/" },
+    { name: "Telemundo 60 Boston (WNEU)", group: "News", logo: "", url: "https://www.telemundonuevainglaterra.com/" },
+    { name: "Telemundo Connecticut (WRDM)", group: "News", logo: "", url: "https://www.telemundonuevainglaterra.com/" },
+    { name: "Telemundo 39 Las Vegas (KBLR)", group: "News", logo: "", url: "https://www.telemundolasvegas.com/" },
+    { name: "Telemundo 2 Albuquerque (KASA)", group: "News", logo: "", url: "https://www.telemundonuevomexico.com/" },
+    { name: "Telemundo Raleigh (WRTD)", group: "News", logo: "", url: "https://www.telemundoraleigh.com/" },
+    { name: "Telemundo 62 Philadelphia (WWSI)", group: "News", logo: "", url: "https://www.telemundo62.com/" },
+    { name: "Telemundo Puerto Rico (WKAQ)", group: "News", logo: "", url: "https://www.telemundopr.com/" },
+    { name: "Telemundo Providence (WRIW)", group: "News", logo: "", url: "https://www.telemundonuevainglaterra.com/" },
+    { name: "Telemundo 48 El Paso (KTDO)", group: "News", logo: "", url: "https://www.telemundoelpaso.com/" },
+    { name: "Telemundo 40 McAllen (KTLM)", group: "News", logo: "", url: "https://www.telemundo40.com/" },
+    { name: "Telemundo 60 San Antonio (KVDA)", group: "News", logo: "", url: "https://www.telemundo60.com/" },
+    { name: "Telemundo 20 Salt Lake City (KTMW)", group: "News", logo: "", url: "https://www.telemundoutah.com/" },
+    { name: "Telemundo Richmond (WZTD)", group: "News", logo: "", url: "https://www.telemundorichmond.com/" },
+    { name: "NBC 4 New York (WNBC)", group: "English", logo: "", url: "https://www.nbcnewyork.com/" },
+    { name: "ABC 7 New York (WABC)", group: "English", logo: "", url: "https://abc7ny.com/" },
+    { name: "CBS 2 New York (WCBS)", group: "English", logo: "", url: "https://www.cbsnews.com/newyork/" },
+    { name: "Fox 5 New York (WNYW)", group: "English", logo: "", url: "https://www.fox5ny.com/" },
+    { name: "PIX 11 New York (WPIX)", group: "English", logo: "", url: "https://pix11.com/" },
+    { name: "NBC Los Angeles (KNBC)", group: "English", logo: "", url: "https://www.nbclosangeles.com/" },
+    { name: "NBC Chicago (WMAQ)", group: "English", logo: "", url: "https://www.nbcchicago.com/" },
+    { name: "NBC Philadelphia (WCAU)", group: "English", logo: "", url: "https://www.nbcphiladelphia.com/" },
+    { name: "NBC Dallas (KXAS)", group: "English", logo: "", url: "https://www.nbcdfw.com/" },
+    { name: "NBC Washington DC (WRC)", group: "English", logo: "", url: "https://www.nbcwashington.com/" },
+    { name: "NBC Miami (WTVJ)", group: "English", logo: "", url: "https://www.nbcmiami.com/" },
+    { name: "NBC San Francisco (KNTV)", group: "English", logo: "", url: "https://www.nbcbayarea.com/" },
+    { name: "NBC San Diego (KNSD)", group: "English", logo: "", url: "https://www.nbcsandiego.com/" },
+    { name: "NBC Boston (WBTS)", group: "English", logo: "", url: "https://www.nbcboston.com/" },
+    { name: "NBC Connecticut (WVIT)", group: "English", logo: "", url: "https://www.nbcconnecticut.com/" },
+    { name: "ABC Los Angeles (KABC)", group: "English", logo: "", url: "https://abc7.com/" },
+    { name: "ABC Chicago (WLS)", group: "English", logo: "", url: "https://abc7chicago.com/" },
+    { name: "ABC Philadelphia (WPVI)", group: "English", logo: "", url: "https://6abc.com/" },
+    { name: "ABC San Francisco (KGO)", group: "English", logo: "", url: "https://abc7news.com/" },
+    { name: "ABC Houston (KTRK)", group: "English", logo: "", url: "https://abc13.com/" },
+    { name: "ABC Raleigh (WTVD)", group: "English", logo: "", url: "https://abc11.com/" },
+    { name: "ABC Fresno (KFSN)", group: "English", logo: "", url: "https://abc30.com/" },
+    { name: "CBS Los Angeles (KCBS)", group: "English", logo: "", url: "https://www.cbsnews.com/losangeles/" },
+    { name: "CBS Chicago (WBBM)", group: "English", logo: "", url: "https://www.cbsnews.com/chicago/" },
+    { name: "CBS Philadelphia (KYW)", group: "English", logo: "", url: "https://www.cbsnews.com/philadelphia/" },
+    { name: "CBS San Francisco (KPIX)", group: "English", logo: "", url: "https://www.cbsnews.com/sanfrancisco/" },
+    { name: "CBS Dallas (KTVT)", group: "English", logo: "", url: "https://www.cbsnews.com/dfw/" },
+    { name: "CBS Boston (WBZ)", group: "English", logo: "", url: "https://www.cbsnews.com/boston/" },
+    { name: "CBS Miami (WFOR)", group: "English", logo: "", url: "https://www.cbsnews.com/miami/" },
+    { name: "CBS Denver (KCNC)", group: "English", logo: "", url: "https://www.cbsnews.com/colorado/" },
+    { name: "CBS Detroit (WWJ)", group: "English", logo: "", url: "https://www.cbsnews.com/detroit/" },
+    { name: "CBS Pittsburgh (KDKA)", group: "English", logo: "", url: "https://www.cbsnews.com/pittsburgh/" },
+    { name: "CBS Sacramento (KOVR)", group: "English", logo: "", url: "https://www.cbsnews.com/sacramento/" },
+    { name: "Fox Los Angeles (KTTV)", group: "English", logo: "", url: "https://www.foxla.com/" },
+    { name: "Fox Chicago (WFLD)", group: "English", logo: "", url: "https://www.fox32chicago.com/" },
+    { name: "Fox Philadelphia (WTXF)", group: "English", logo: "", url: "https://www.fox29.com/" },
+    { name: "Fox Dallas (KDFW)", group: "English", logo: "", url: "https://www.fox4news.com/" },
+    { name: "Fox Houston (KRIV)", group: "English", logo: "", url: "https://www.fox26houston.com/" },
+    { name: "Fox Washington DC (WTTG)", group: "English", logo: "", url: "https://www.fox5dc.com/" },
+    { name: "Fox San Francisco (KTVU)", group: "English", logo: "", url: "https://www.ktvu.com/" },
+    { name: "Fox Atlanta (WAGA)", group: "English", logo: "", url: "https://www.fox5atlanta.com/" },
+    { name: "Fox Tampa (WTVT)", group: "English", logo: "", url: "https://www.fox13news.com/" },
+    { name: "Fox Phoenix (KSAZ)", group: "English", logo: "", url: "https://www.fox10phoenix.com/" },
+    { name: "Fox Detroit (WJBK)", group: "English", logo: "", url: "https://www.fox2detroit.com/" },
+    { name: "CW New York (WPIX - CW)", group: "English", logo: "", url: "https://pix11.com/" },
+    { name: "PBS New York (WNET)", group: "English", logo: "", url: "https://www.thirteen.org/" },
+    { name: "ABC 10 Miami (WPLG)", group: "English", logo: "", url: "https://www.local10.com/" },
+    { name: "Fox 7 Miami (WSVN)", group: "English", logo: "", url: "https://wsvn.com/" },
+    { name: "PBS South Florida Miami (WPBT)", group: "English", logo: "", url: "https://www.wpbt2.org/" }
+  ];
+  var LIVE_M3U = LIVE_SOURCES[0].url;
+  var liveSource = "iptv";
+
+  // ===== LANGUAGE =====
+  var I18N = {
+    es: {
+      subtitle: "Busca un programa, elige una temporada, elige un episodio. Sin IDs, sin números que escribir.",
+      loginTitle: "Iniciar sesión", userPh: "Usuario", passPh: "Contraseña", loginBtn: "Entrar",
+      wakeNote: "Si el servidor acaba de despertar, espera un minuto e inténtalo de nuevo. El plan gratis duerme cuando nadie lo usa.",
+      requestBtn: "Pedir una cuenta", namePh: "Nombre", phonePh: "Teléfono (obligatorio)", notePh: "Nota (obligatoria) — por qué quieres unirte a ZaquiTV",
+      sendReqBtn: "Enviar solicitud", hello: "Hola", logoutBtn: "Cerrar sesión", accountTitle: "Mi cuenta", accountDetails: "Cambiar mis datos", changePassTitle: "Cambiar contraseña", currentPassPh: "Contraseña actual", newPassPh: "Nueva contraseña", confirmPassPh: "Confirmar nueva contraseña", updateDetailsBtn: "Guardar datos", changePassBtn: "Cambiar contraseña", passChanged: "Contraseña cambiada. Otros dispositivos cerraron sesión.", detailsSaved: "Datos guardados.", passMismatch: "Las contraseñas nuevas no coinciden.", passWrong: "La contraseña actual es incorrecta.",
+      tabShows: "Programas", tabMovies: "Películas", tabLive: "TV en vivo", tabVod: "VOD Pluto", nextEp: "Siguiente episodio: ",
+      showSearchPh: "Busca un programa...", movieSearchPh: "Busca una película...", searchBtn: "Buscar",
+      backBtn: "← Volver", playBtn: "▶ Ver", downloadBtn: "⬇ Descargar", downloadNote: "Descarga gratis. Se abre VidFast en una pestaña nueva, usa el botón de descargar del reproductor de VidFast. ZaquiTV no aloja el archivo, así que si VidFast no muestra descarga, ese título no se puede descargar desde aquí.", downloadFailed: "No se pudo abrir la descarga. Inténtalo de nuevo.", channelFilterPh: "Filtrar canales...",
+      footer: "La reproducción usa VidFast, que ofrece hasta 4K cuando está disponible. La calidad se elige en el reproductor de VidFast. Sin cuentas de streaming, sin IDs que escribir.",
+      searching: "Buscando...", loading: "Cargando...", noResults: "No se encontró nada con ese nombre.",
+      failed: "Falló. Revisa la conexión e inténtalo de nuevo.",
+      loginFailed: "Usuario o contraseña incorrectos.",
+      contacting: "Contactando al servidor...",
+      reqSent: "¡Solicitud enviada! Espera la aprobación y luego inicia sesión.",
+      reqFailed: "No se pudo enviar la solicitud. Revisa los datos.",
+      reqUserBad: "El usuario debe tener 3 a 32 letras, números, _ . o -",
+      reqPassBad: "La contraseña debe tener 4 a 64 caracteres.",
+      reqNameBad: "El nombre es obligatorio.",
+      reqPhoneBad: "El teléfono es obligatorio y debe verse válido.",
+      reqNoteBad: "La nota para el admin es obligatoria — di por qué quieres unirte a ZaquiTV.",
+      reqTaken: "Ese usuario ya existe o ya tiene una solicitud pendiente.",
+      trending: "Tendencias", specials: "Especiales", season: "Temporada",
+      liveLoading: "Cargando canales...", liveFailed: "No se pudo cargar la lista de canales.",
+      livePick: "Elige un canal para verlo.", nowPlaying: "Viendo: ",
+      vodLoading: "Cargando películas...", vodFailed: "No se pudo cargar la lista VOD.", vodPick: "Elige una película para verla.", vodFilterPh: "Buscar película...",
+      allBtn: "Todos", newsBtn: "Noticias en español",
+      channelFailed: "Este canal no está funcionando ahora, prueba otro.",
+      playFailed: "No se pudo abrir el reproductor. Inténtalo de nuevo.",
+      openNewTab: "Abrir en una pestaña nueva",
+      shieldHint: "🛡️ ZaquiBlock: el primer toque se bloquea — toca otra vez para reproducir", shieldBlocked: "🛡️ ¡ZaquiBlock bloqueó un anuncio! Toca ▶ otra vez",
+      tabFavs: "Favoritos", recentTitle: "Seguir viendo", clearRecent: "Limpiar", sourceLabel: "Fuente:",
+      addFav: "Añadir a favoritos", removeFav: "Quitar de favoritos",
+      noFavs: "No tienes favoritos todavía.", results: "resultados",
+      clearSearchBtn: "✕", loadMore: "Cargar más"
+    },
+    en: {
+      subtitle: "Search a show, pick a season, pick an episode. No IDs, no numbers to type.",
+      loginTitle: "Log in", userPh: "Username", passPh: "Password", loginBtn: "Log in",
+      wakeNote: "If the server just woke up, wait a minute and try again. The free plan sleeps when nobody uses it.",
+      requestBtn: "Request an account", namePh: "Name", phonePh: "Phone (required)", notePh: "Note (required) — why you want to join ZaquiTV",
+      sendReqBtn: "Send request", hello: "Hi", logoutBtn: "Log out", accountTitle: "My account", accountDetails: "Change my details", changePassTitle: "Change password", currentPassPh: "Current password", newPassPh: "New password", confirmPassPh: "Confirm new password", updateDetailsBtn: "Save details", changePassBtn: "Change password", passChanged: "Password changed. Other devices were logged out.", detailsSaved: "Details saved.", passMismatch: "New passwords do not match.", passWrong: "Current password is wrong.",
+      tabShows: "Shows", tabMovies: "Movies", tabLive: "Live TV", tabVod: "Pluto VOD", nextEp: "Next episode: ",
+      showSearchPh: "Search a show...", movieSearchPh: "Search a movie...", searchBtn: "Search",
+      backBtn: "← Back", playBtn: "▶ Play", downloadBtn: "⬇ Download", downloadNote: "Download is free. VidFast opens in a new tab, use the download button in the VidFast player. ZaquiTV does not host the file, so if VidFast shows no download button, that title cannot be downloaded from here.", downloadFailed: "Could not open the download. Try again.", channelFilterPh: "Filter channels...",
+      footer: "Playback uses VidFast, which offers up to 4K when available. Quality is picked in the VidFast player. No streaming accounts, no IDs to type.",
+      searching: "Searching...", loading: "Loading...", noResults: "Nothing found with that name.",
+      failed: "Failed. Check the connection and try again.",
+      loginFailed: "Wrong username or password.",
+      contacting: "Contacting server...",
+      reqSent: "Request sent! Wait for approval, then log in.",
+      reqFailed: "Could not send the request. Check the details.",
+      reqUserBad: "Username must be 3-32 letters, numbers, _ . or -",
+      reqPassBad: "Password must be 4-64 characters.",
+      reqNameBad: "Name is required.",
+      reqPhoneBad: "Phone is required and must look valid.",
+      reqNoteBad: "Note for the admin is required — tell the admin why you want to join ZaquiTV.",
+      reqTaken: "That username already exists or already has a pending request.",
+      trending: "Trending", specials: "Specials", season: "Season",
+      liveLoading: "Loading channels...", liveFailed: "Could not load the channel list.",
+      livePick: "Pick a channel to watch.", nowPlaying: "Now playing: ",
+      vodLoading: "Loading movies...", vodFailed: "Could not load the VOD list.", vodPick: "Pick a movie to watch.", vodFilterPh: "Search a movie...",
+      allBtn: "All", newsBtn: "Spanish News",
+      channelFailed: "This channel isn't playing right now, try another one.",
+      playFailed: "Could not open the player. Try again.",
+      openNewTab: "Open in a new tab",
+      shieldHint: "🛡️ ZaquiBlock: first tap is blocked — tap again to play", shieldBlocked: "🛡️ ZaquiBlock stopped an ad! Tap ▶ again",
+      tabFavs: "Favorites", recentTitle: "Continue Watching", clearRecent: "Clear", sourceLabel: "Source:",
+      addFav: "Add to favorites", removeFav: "Remove from favorites",
+      noFavs: "No favorites yet.", results: "results",
+      clearSearchBtn: "✕", loadMore: "Load more"
+    }
+  };
+  var lang = "es";
+  try { lang = localStorage.getItem("zaquitvweb_lang") || "es"; } catch (e) {}
+  if (lang !== "es" && lang !== "en") lang = "es";
+  function t(key) { return (I18N[lang] && I18N[lang][key]) || I18N.en[key] || key; }
+  function tmdbLang() { return lang === "es" ? "es-MX" : "en-US"; }
+  function applyLang() {
+    document.querySelectorAll("[data-i18n]").forEach(function (el) {
+      el.textContent = t(el.getAttribute("data-i18n"));
+    });
+    document.querySelectorAll("[data-i18n-ph]").forEach(function (el) {
+      el.setAttribute("placeholder", t(el.getAttribute("data-i18n-ph")));
+    });
+    document.documentElement.lang = lang;
+  }
+  function setLang(l) {
+    lang = l;
+    try { localStorage.setItem("zaquitvweb_lang", l); } catch (e) {}
+    applyLang();
+    renderShowCats(); renderMovieCats();
+    // Refresh the open tab in the new language.
+    if (currentTab === "shows") {
+      hideShowDetail();
+      if (activeShowCat) loadShowCat(activeShowCat);
+      else if (lastShowQuery) searchShows(true); else loadTrendingShows();
+    } else if (currentTab === "movies") {
+      hideMovieDetail();
+      if (activeMovieCat) loadMovieCat(activeMovieCat);
+      else if (lastMovieQuery) searchMovies(true); else loadTrendingMovies();
+    } else if (currentTab === "favs") renderFavs();
+    else if (currentTab === "live") renderChannels();
+  }
+
+  // ===== HELPERS =====
+  function escapeHtml(s) {
+    return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[c];
+    });
+  }
+  function token() { try { return localStorage.getItem("zaquitvweb_token") || ""; } catch (e) { return ""; } }
+  function setToken(v) { try { localStorage.setItem("zaquitvweb_token", v); } catch (e) {} }
+  function setUser(v) { try { localStorage.setItem("zaquitvweb_user", v); } catch (e) {} }
+  async function api(path, options) {
+    var headers = { "Content-Type": "application/json" };
+    var tk = token();
+    if (tk) {
+      headers["Authorization"] = "Bearer " + tk; headers["x-zaquitv-token"] = tk;
+      // Token in the URL too — InfinityFree/Apache strips the Authorization
+      // header (and sometimes custom headers), so headers alone still gave
+      // "missing token". ?token= goes through .htaccess (QSA) and PHP reads
+      // it in bearerToken() as a last resort. Keep the headers as well.
+      path = path + (path.indexOf("?") !== -1 ? "&" : "?") + "token=" + encodeURIComponent(tk);
+    }
+    var res = await fetch(API_BASE + path, Object.assign({ headers: headers }, options || {}));
+    var data = {};
+    try { data = await res.json(); } catch (e) {}
+    if (res.status === 401) { if (path !== "/api/login") showLogin(); throw new Error((data && data.error) || "unauthorized"); }
+    if (!res.ok) throw new Error((data && data.error) || ("HTTP " + res.status));
+    return data;
+  }
+  function showLogin() {
+    document.getElementById("loginView").classList.remove("hidden");
+    document.getElementById("appView").classList.add("hidden");
+    var pf = document.getElementById("playerFrame");
+    if (pf) pf.src = "";
+    playerOpen = false;
+  }
+  function showApp(username) {
+    document.getElementById("loginView").classList.add("hidden");
+    document.getElementById("appView").classList.remove("hidden");
+    document.getElementById("whoName").textContent = username || "";
+    if (!username) { api("/api/me").then(function (me) { document.getElementById("whoName").textContent = me.username || ""; }).catch(function () {}); }
+    renderRecent();
+    loadAccount();
+  }
+  async function loadAccount() {
+    try {
+      var me = await api("/api/me");
+      if (me.fullName) document.getElementById("acctName").value = me.fullName;
+      if (me.phone) document.getElementById("acctPhone").value = me.phone;
+    } catch (e) {}
+  }
+  async function doUpdateAccount() {
+    var msg = document.getElementById("acctMsg"); msg.className = "status"; msg.textContent = t("contacting");
+    try {
+      await api("/api/update-account", { method: "POST", body: JSON.stringify({ fullName: document.getElementById("acctName").value.trim(), phone: document.getElementById("acctPhone").value.trim() }) });
+      msg.className = "ok"; msg.textContent = t("detailsSaved");
+    } catch (e) { msg.className = "error"; msg.textContent = t("failed"); }
+  }
+  async function doChangePassword() {
+    var msg = document.getElementById("acctMsg"); msg.className = "status"; msg.textContent = "";
+    var cur = document.getElementById("acctCurrentPass").value;
+    var nw = document.getElementById("acctNewPass").value;
+    var cf = document.getElementById("acctConfirmPass").value;
+    if (nw !== cf) { msg.className = "error"; msg.textContent = t("passMismatch"); return; }
+    if (nw.length < 4 || nw.length > 64) { msg.className = "error"; msg.textContent = t("reqPassBad"); return; }
+    msg.textContent = t("contacting");
+    try {
+      await api("/api/change-password", { method: "POST", body: JSON.stringify({ currentPassword: cur, newPassword: nw }) });
+      msg.className = "ok"; msg.textContent = t("passChanged");
+      document.getElementById("acctCurrentPass").value = ""; document.getElementById("acctNewPass").value = ""; document.getElementById("acctConfirmPass").value = "";
+    } catch (e) {
+      msg.className = "error";
+      msg.textContent = (e.message || "").indexOf("current password") !== -1 ? t("passWrong") : t("failed");
+    }
+  }
+
+  // ===== LOGIN + REQUEST =====
+  function toggleRequest() {
+    document.getElementById("requestForm").classList.toggle("hidden");
+  }
+  async function doLogin() {
+    var u = document.getElementById("loginUser").value.trim();
+    var p = document.getElementById("loginPass").value;
+    var msg = document.getElementById("loginMsg");
+    msg.className = "status"; msg.textContent = t("contacting");
+    try {
+      var data = await api("/api/login", {
+        method: "POST",
+        body: JSON.stringify({ username: u, password: p })
+      });
+      setToken(data.token); setUser(data.username);
+      msg.textContent = "";
+      showApp(data.username);
+      showTab("shows");
+    } catch (e) {
+      msg.className = "error";
+      msg.textContent = (e.message || "").toLowerCase().indexOf("banned") !== -1 ? e.message : t("loginFailed") + " (" + (e.message || "no error") + ")";
+    }
+  }
+  async function doRequest() {
+    var u = document.getElementById("reqUser").value.trim();
+    var p = document.getElementById("reqPass").value;
+    var n = document.getElementById("reqName").value.trim();
+    var ph = document.getElementById("reqPhone").value.trim();
+    var note = document.getElementById("reqNote").value.trim();
+    var msg = document.getElementById("reqMsg");
+    msg.className = "status"; msg.textContent = "";
+    if (!/^[A-Za-z0-9_.-]{3,32}$/.test(u)) { msg.className = "error"; msg.textContent = t("reqUserBad"); return; }
+    if (p.length < 4 || p.length > 64) { msg.className = "error"; msg.textContent = t("reqPassBad"); return; }
+    if (!n) { msg.className = "error"; msg.textContent = t("reqNameBad"); return; }
+    if (!/^[+0-9][0-9 ()-]{6,29}$/.test(ph)) { msg.className = "error"; msg.textContent = t("reqPhoneBad"); return; }
+    if (!note) { msg.className = "error"; msg.textContent = t("reqNoteBad"); return; }
+    try {
+      await api("/api/request-account", {
+        method: "POST",
+        body: JSON.stringify({ username: u, password: p, fullName: n, phone: ph, note: note })
+      });
+      msg.className = "ok"; msg.textContent = t("reqSent");
+    } catch (e) {
+      msg.className = "error";
+      msg.textContent = (e.message || "").toLowerCase().indexOf("banned") !== -1 ? e.message
+        : (e.message || "").indexOf("taken") !== -1 || (e.message || "").indexOf("pending") !== -1
+        ? t("reqTaken") : t("reqFailed");
+    }
+  }
+  function doLogout() {
+    setToken(""); setUser("");
+    document.getElementById("loginPass").value = "";
+    showLogin();
+  }
+  document.getElementById("loginForm").addEventListener("submit", function (e) {
+    e.preventDefault(); doLogin();
+  });
+  document.getElementById("reqForm").addEventListener("submit", function (e) {
+    e.preventDefault(); doRequest();
+  });
+
+  // ===== TABS =====
+  var currentTab = "shows";
+  function gotoTab(tab) {
+    currentTab = tab;
+    document.querySelectorAll(".tab").forEach(function (b) {
+      b.classList.toggle("active", b.getAttribute("data-tab") === tab);
+    });
+    document.getElementById("showsPanel").classList.toggle("hidden", tab !== "shows");
+    document.getElementById("moviesPanel").classList.toggle("hidden", tab !== "movies");
+    document.getElementById("livePanel").classList.toggle("hidden", tab !== "live");
+    document.getElementById("vodPanel").classList.toggle("hidden", tab !== "vod");
+    document.getElementById("favsPanel").classList.toggle("hidden", tab !== "favs");
+    document.getElementById("accountPanel").classList.toggle("hidden", tab !== "account");
+    document.getElementById("allPanel").classList.add("hidden");
+  }
+  function showTab(tab) {
+    gotoTab(tab);
+    if (tab === "shows" && !lastShowLoaded) loadTrendingShows();
+    if (tab === "movies" && !lastMovieLoaded) loadTrendingMovies();
+    if (tab === "live") loadLive();
+    if (tab === "vod") loadVod();
+    if (tab === "favs") { renderFavs(); syncFavsFromServer(); }
+  }
+
+  // ===== SHOWS =====
+  var lastShowQuery = "", lastShowLoaded = false, lastShowResults = null, lastShowLabel = "";
+  var showDetail = null, showSeason = null;
+
+  // ===== CATEGORIES (buttons between the search bar and the results) =====
+  var SHOW_CATS = [
+    { key: "trending", es: "Tendencias", en: "Trending", url: "/api/tv/catalog/trending" },
+    { key: "popular", es: "Popular", en: "Popular", url: "/api/tv/catalog/popular" },
+    { key: "top_rated", es: "Mejor valoradas", en: "Top Rated", url: "/api/tv/catalog/top_rated" },
+    { key: "airing_today", es: "En emisión hoy", en: "Airing Today", url: "/api/tv/catalog/airing_today" },
+    { key: "on_the_air", es: "En emisión", en: "On the Air", url: "/api/tv/catalog/on_the_air" },
+    { key: "chinese", es: "Chinas", en: "Chinese", url: "/api/tv/discover/chinese" },
+    { key: "kids", es: "Niños", en: "Kids", url: "/api/tv/discover/kids" },
+    { key: "comedy", es: "Comedia", en: "Comedy", url: "/api/tv/discover/comedy" }
+  ];
+  var MOVIE_CATS = [
+    { key: "all", es: "Todas", en: "All", url: "/api/discover/all" },
+    { key: "trending", es: "Tendencias", en: "Trending", url: "/api/catalog/trending" },
+    { key: "popular", es: "Popular", en: "Popular", url: "/api/catalog/popular" },
+    { key: "top_rated", es: "Mejor valoradas", en: "Top Rated", url: "/api/catalog/top_rated" },
+    { key: "now_playing", es: "En cartelera", en: "Now Playing", url: "/api/catalog/now_playing" },
+    { key: "upcoming", es: "Próximamente", en: "Upcoming", url: "/api/catalog/upcoming" },
+    { key: "kids", es: "Niños", en: "Kids", url: "/api/discover/kids" },
+    { key: "dominican", es: "Dominicanas", en: "Dominican", url: "/api/discover/dominican" },
+    { key: "comedy", es: "Comedia", en: "Comedy", url: "/api/discover/comedy" },
+    { key: "horror", es: "Terror", en: "Horror", url: "/api/discover/horror" }
+  ];
+  var activeShowCat = "trending", activeMovieCat = "trending";
+  // YEAR FILTER 2026-11-01: 2026 down to 1900, plus All years.
+  // Populated on load, so no hardcoded 127 options in HTML.
+  function movieYearParam() { var el = document.getElementById("movieYear"); var v = el ? el.value : ""; return v ? "&year=" + v : ""; }
+  function populateMovieYears() {
+    var el = document.getElementById("movieYear"); if (!el) return;
+    var opt0 = document.createElement("option"); opt0.value = ""; opt0.textContent = lang === "es" ? "Todos los años" : "All years"; el.appendChild(opt0);
+    for (var y = 2026; y >= 1900; y--) { var o = document.createElement("option"); o.value = String(y); o.textContent = String(y); el.appendChild(o); }
+  }
+  function onMovieYearChange() { loadMovieCat(activeMovieCat); }
+  function catLabel(cat) { return lang === "es" ? cat.es : cat.en; }
+  function renderShowCats() {
+    var el = document.getElementById("showCats");
+    el.innerHTML = "";
+    SHOW_CATS.forEach(function (cat) {
+      var btn = document.createElement("button");
+      btn.className = "season" + (cat.key === activeShowCat ? " active" : "");
+      btn.textContent = catLabel(cat);
+      btn.onclick = function () { loadShowCat(cat.key); };
+      el.appendChild(btn);
+    });
+  }
+  function renderMovieCats() {
+    if (!document.getElementById("movieYear") || !document.getElementById("movieYear").options.length) populateMovieYears();
+    var el = document.getElementById("movieCats");
+    el.innerHTML = "";
+    MOVIE_CATS.forEach(function (cat) {
+      var btn = document.createElement("button");
+      btn.className = "season" + (cat.key === activeMovieCat ? " active" : "");
+      btn.textContent = catLabel(cat);
+      btn.onclick = function () { loadMovieCat(cat.key); };
+      el.appendChild(btn);
+    });
+  }
+  async function loadShowCat(key) {
+    var cat = null;
+    SHOW_CATS.forEach(function (c) { if (c.key === key) cat = c; });
+    if (!cat) cat = SHOW_CATS[0];
+    activeShowCat = cat.key;
+    document.getElementById("showQ").value = "";
+    lastShowQuery = "";
+    lastShowLoaded = true;
+    hideShowDetail();
+    renderShowCats();
+    var st = document.getElementById("showStatus");
+    st.textContent = t("loading");
+    try {
+      var data = await api(cat.url + "?lang=" + tmdbLang());
+      lastShowResults = data.shows || data.movies || [];
+      renderShowGrid(lastShowResults, catLabel(cat));
+    } catch (e) { st.textContent = t("failed") + " (" + (e.message || "no error") + ")"; }
+  }
+  var allLoadToken = 0;
+  // All category: auto-loads EVERY page, no button. Page 1 renders
+  // immediately so the grid isn't blank, then pages 2..total keep
+  // appending in the background. total_pages from TMDB is capped at
+  // 500, so the max is 500 x 20 = 10,000 movies. This WILL take a
+  // while (500 TMDB requests through the server) and the grid gets
+  // heavy near the end — that's the tradeoff of all-at-once, and it's
+  // what the owner asked for. Switching category/search bumps the
+  // token and stops the loop.
+  function appendMovieCards(items) {
+    var grid = document.getElementById("movieGrid");
+    items.forEach(function (item) {
+      grid.appendChild(showCard(item, function () { openMovieDetail(item); }));
+    });
+  }
+  async function loadAllMovies(label, discoverUrl, discoverKey) {
+    discoverUrl = discoverUrl || "/api/discover/all";
+    discoverKey = discoverKey || "all";
+    var token = ++allLoadToken;
+    var st = document.getElementById("movieStatus");
+    var page = 1, totalPages = 1;
+    try {
+      var first = await api(discoverUrl + "?lang=" + tmdbLang() + "&page=1" + movieYearParam());
+      if (token !== allLoadToken || activeMovieCat !== discoverKey) return;
+      totalPages = first.total_pages || 1;
+      lastMovieResults = first.movies || [];
+      lastMovieLabel = label;
+      renderMovieGrid(lastMovieResults, label);
+      if (document.body.classList.contains("lowram")) {
+        // LOW RAM MODE: automatic, but ONE page at a time — pages stream
+        // in sequentially so weak devices are never slammed (owner rule
+        // 2026-11-15). No button, no tapping.
+        for (page = 2; page <= totalPages; page++) {
+          if (token !== allLoadToken || activeMovieCat !== discoverKey) return;
+          st.textContent = label + " · " + t("loading") + " " + page + "/" + totalPages + " (" + lastMovieResults.length + ")";
+          var data = await api(discoverUrl + "?lang=" + tmdbLang() + "&page=" + page + movieYearParam());
+          if (token !== allLoadToken || activeMovieCat !== discoverKey) return;
+          var batch = data.movies || [];
+          lastMovieResults = lastMovieResults.concat(batch);
+          appendMovieCards(batch);
+          st.textContent = label + " · " + lastMovieResults.length + " " + t("results");
+        }
+      } else if (totalPages > 1) {
+        // NORMAL MODE: pages load in parallel WAVES of 10 and each wave
+        // appends the moment it lands — the shelf fills in one rapid
+        // burst. (First version fired all ~500 pages in a single
+        // Promise.all and rendered nothing until ALL finished, while
+        // InfinityFree choked on the burst — shelf looked frozen.
+        // Owner caught it 2026-11-15; waves fix both problems.)
+        for (var wStart = 2; wStart <= totalPages; wStart += 10) {
+          if (token !== allLoadToken || activeMovieCat !== discoverKey) return;
+          st.textContent = label + " · " + t("loading") + " (" + lastMovieResults.length + ")";
+          var chunk = [];
+          for (page = wStart; page < Math.min(wStart + 10, totalPages + 1); page++) {
+            chunk.push(api(discoverUrl + "?lang=" + tmdbLang() + "&page=" + page + movieYearParam()).catch(function () { return null; }));
+          }
+          var datas = await Promise.all(chunk);
+          if (token !== allLoadToken || activeMovieCat !== discoverKey) return;
+          datas.forEach(function (d) {
+            if (!d) return;
+            var b2 = d.movies || [];
+            lastMovieResults = lastMovieResults.concat(b2);
+            appendMovieCards(b2);
+          });
+          st.textContent = label + " · " + lastMovieResults.length + " " + t("results");
+        }
+      }
+      st.textContent = label + " · " + lastMovieResults.length + " " + t("results");
+    } catch (e) {
+      if (token === allLoadToken && activeMovieCat === discoverKey) st.textContent = t("failed") + " (" + (e.message || "no error") + ")";
+    }
+  }
+  async function loadMovieCat(key) {
+    var cat = null;
+    MOVIE_CATS.forEach(function (c) { if (c.key === key) cat = c; });
+    if (!cat) MOVIE_CATS.forEach(function (c) { if (c.key === "trending") cat = c; });
+    activeMovieCat = cat.key;
+    allLoadToken++;
+    document.getElementById("movieQ").value = "";
+    lastMovieQuery = "";
+    lastMovieLoaded = true;
+    hideMovieDetail();
+    renderMovieCats();
+    var st = document.getElementById("movieStatus");
+    st.textContent = t("loading");
+    if (key === "all") { loadAllMovies(catLabel(cat)); return; }
+    // EVERY discover shelf (comedy, kids, dominican, horror) loads ALL pages
+    // via loadAllMovies — TMDB pages hold only 20 titles, so the old single
+    // call capped Comedy at 20 movies (owner caught it 2026-11-15).
+    if (cat.url.indexOf("/api/discover/") === 0) { loadAllMovies(catLabel(cat), cat.url, key); return; }
+    try {
+      var yEl2 = document.getElementById("movieYear"); var ySel2 = yEl2 ? yEl2.value : "";
+      // YEAR FIX 2026-11-01: catalog categories (Trending/Popular/Top
+      // Rated/Now Playing/Upcoming) do NOT support year on TMDB, so
+      // filtering their first 20 results by year left only 2026.
+      // Fix: if a year is selected, use discover/all with that year
+      // instead, so ANY year actually returns that year's movies.
+      if (ySel2 && cat.url.indexOf("/api/discover/") < 0) {
+        loadAllMovies(catLabel(cat) + " " + ySel2, "/api/discover/all", activeMovieCat);
+        return;
+      }
+      // Catalog shelves (Trending/Popular/Top Rated/Now Playing/Upcoming)
+      // load EVERY page too — they were stuck at page 1 = 20 titles while
+      // Horror/All had the all-pages engine (owner caught it 2026-11-15).
+      loadAllMovies(catLabel(cat), cat.url, key);
+    } catch (e) { st.textContent = t("failed") + " (" + (e.message || "no error") + ")"; }
+  }
+  function showCard(item, onClick) {
+    var card = document.createElement("button");
+    card.className = "mediacard";
+    var poster = item.posterUrl
+      ? '<img src="' + escapeHtml(posterUrlFor(item.posterUrl)) + '" alt="" loading="lazy">'
+      : '<div class="noposter">' + escapeHtml(item.title) + '</div>';
+    var year = item.releaseDate ? item.releaseDate.slice(0, 4) : "";
+    card.innerHTML = poster + "<span>" + escapeHtml(item.title) + "</span><small>" + year + "</small>";
+    card.onclick = onClick;
+    return card;
+  }
+  async function loadTrendingShows() {
+    return loadShowCat("trending");
+  }
+  async function searchShows(keepQuery) {
+    var q = document.getElementById("showQ").value.trim();
+    if (!q) return;
+    // One search bar, not two: the tab search bar now searches movies AND
+    // shows together, in the Search All results panel. The old tab-only
+    // search is gone, so there is never a second bar on screen.
+    return doSearchAll(q);
+    if (!keepQuery) lastShowQuery = q;
+    lastShowLoaded = true;
+    hideShowDetail();
+    activeShowCat = null; renderShowCats();
+    var st = document.getElementById("showStatus");
+    st.textContent = t("searching");
+    try {
+      var data = await api("/api/search/tv?q=" + encodeURIComponent(q) + "&lang=" + tmdbLang());
+      lastShowResults = data.results || [];
+      renderShowGrid(lastShowResults, "");
+    } catch (e) { st.textContent = t("failed"); }
+  }
+  function renderShowGrid(items, label) {
+    var grid = document.getElementById("grid");
+    grid.innerHTML = "";
+    var st = document.getElementById("showStatus");
+    if (!items.length) { st.textContent = t("noResults"); return; }
+    st.textContent = (label ? label + " · " : "") + items.length + " " + t("results");
+    lastShowLabel = label || "";
+    items.forEach(function (item) {
+      grid.appendChild(showCard(item, function () { loadShowDetail(item.tmdbId); }));
+    });
+  }
+  function hideShowDetail() {
+    document.getElementById("showDetail").classList.add("hidden");
+    document.getElementById("showGridWrap").classList.remove("hidden");
+  }
+  function backToShowGrid() {
+    hideShowDetail();
+    if (lastShowResults) renderShowGrid(lastShowResults, lastShowLabel);
+  }
+  async function loadShowDetail(id) {
+    var st = document.getElementById("showStatus");
+    st.textContent = t("loading");
+    try {
+      var data = await api("/api/tv/" + id + "?lang=" + tmdbLang());
+      showDetail = data;
+      document.getElementById("showGridWrap").classList.add("hidden");
+      document.getElementById("showDetail").classList.remove("hidden");
+      document.getElementById("showPoster").innerHTML = data.posterUrl
+        ? '<img src="' + escapeHtml(posterUrlFor(data.posterUrl)) + '" alt="" loading="lazy">' : "";
+      document.getElementById("showName").textContent = data.title;
+      document.getElementById("showSummary").textContent = data.overview || "";
+      updateShowFavBtn();
+      renderShowExtra(data);
+      renderNextEpRow();
+      st.textContent = "";
+      var seasons = (data.seasons || []).filter(function (s) { return s.episodeCount > 0; });
+      var seasonsEl = document.getElementById("seasons");
+      seasonsEl.innerHTML = "";
+      var first = seasons.find(function (s) { return s.seasonNumber === 1; }) || seasons[0];
+      showSeason = first ? first.seasonNumber : 0;
+      seasons.forEach(function (s) {
+        var btn = document.createElement("button");
+        btn.className = "season" + (s.seasonNumber === showSeason ? " active" : "");
+        btn.textContent = s.seasonNumber === 0 ? t("specials") : t("season") + " " + s.seasonNumber;
+        btn.onclick = function () {
+          showSeason = s.seasonNumber;
+          seasonsEl.querySelectorAll("button").forEach(function (b) { b.classList.remove("active"); });
+          btn.classList.add("active");
+          loadEpisodes();
+        };
+        seasonsEl.appendChild(btn);
+      });
+      loadEpisodes();
+    } catch (e) { st.textContent = t("failed"); }
+  }
+  async function loadEpisodes() {
+    var epsEl = document.getElementById("episodes");
+    epsEl.innerHTML = "";
+    try {
+      var data = await api("/api/tv/" + showDetail.tmdbId + "/season/" + showSeason + "?lang=" + tmdbLang());
+      (data.episodes || []).forEach(function (ep) {
+        var row = document.createElement("div");
+        row.style.cssText = "display:flex;gap:8px;align-items:stretch;";
+        var btn = document.createElement("button");
+        btn.className = "episode";
+        btn.style.flex = "1";
+        btn.innerHTML = "E" + ep.episodeNumber + " - " + escapeHtml(ep.name || ("Episode " + ep.episodeNumber));
+        btn.onclick = function () { playShowEpisode(ep.episodeNumber, ep.name); };
+        var dl = document.createElement("button");
+        dl.textContent = "⬇";
+        dl.title = t("downloadBtn");
+        dl.onclick = function () { downloadShowEpisode(ep.episodeNumber); };
+        row.appendChild(btn); row.appendChild(dl);
+        epsEl.appendChild(row);
+      });
+    } catch (e) {
+      document.getElementById("showStatus").textContent = t("failed");
+    }
+  }
+  async function playShowEpisode(epNum, epName) {
+    if (showDetail) saveNextEp(showDetail.tmdbId, showSeason, epNum);
+    try {
+      var data = await api("/api/tv/sources/" + showDetail.tmdbId + "/" + showSeason + "/" + epNum);
+      var url = data.sources && data.sources[0] && data.sources[0].url;
+      if (!url) throw new Error("no source");
+      openPlayer(url, showDetail.title + " S" + showSeason + "E" + epNum + (epName ? " - " + epName : ""), data.sources);
+    } catch (e) {
+      document.getElementById("showStatus").textContent = t("playFailed");
+    }
+  }
+  document.getElementById("showSearchForm").addEventListener("submit", function (e) {
+    e.preventDefault(); searchShows();
+  });
+
+  // ===== MOVIES =====
+  var lastMovieQuery = "", lastMovieLoaded = false, lastMovieResults = null, lastMovieLabel = "", movieDetail = null;
+  async function loadTrendingMovies() {
+    return loadMovieCat("trending");
+  }
+  async function searchMovies(keepQuery) {
+    var q = document.getElementById("movieQ").value.trim();
+    if (!q) return;
+    return doSearchAll(q);
+    if (!keepQuery) lastMovieQuery = q;
+    lastMovieLoaded = true;
+    hideMovieDetail();
+    activeMovieCat = null; renderMovieCats(); allLoadToken++;
+    var st = document.getElementById("movieStatus");
+    st.textContent = t("searching");
+    try {
+      var data = await api("/api/search/movie?q=" + encodeURIComponent(q) + "&lang=" + tmdbLang());
+      lastMovieResults = data.results || [];
+      renderMovieGrid(lastMovieResults, "");
+    } catch (e) { st.textContent = t("failed"); }
+  }
+  function renderMovieGrid(items, label) {
+    var grid = document.getElementById("movieGrid");
+    grid.innerHTML = "";
+    var st = document.getElementById("movieStatus");
+    if (!items.length) { st.textContent = t("noResults"); return; }
+    st.textContent = (label ? label + " · " : "") + items.length + " " + t("results");
+    lastMovieLabel = label || "";
+    items.forEach(function (item) {
+      grid.appendChild(showCard(item, function () { openMovieDetail(item); }));
+    });
+  }
+  function hideMovieDetail() {
+    document.getElementById("movieDetail").classList.add("hidden");
+    document.getElementById("movieGridWrap").classList.remove("hidden");
+  }
+  function backToMovieGrid() {
+    hideMovieDetail();
+    if (lastMovieResults) renderMovieGrid(lastMovieResults, lastMovieLabel);
+  }
+  function openMovieDetail(item) {
+    movieDetail = item;
+    document.getElementById("movieGridWrap").classList.add("hidden");
+    document.getElementById("movieDetail").classList.remove("hidden");
+    document.getElementById("moviePoster").innerHTML = item.posterUrl
+      ? '<img src="' + escapeHtml(posterUrlFor(item.posterUrl)) + '" alt="" loading="lazy">' : "";
+    document.getElementById("movieName").textContent = item.title +
+      (item.releaseDate ? " (" + item.releaseDate.slice(0, 4) + ")" : "");
+    document.getElementById("movieSummary").textContent = item.overview || "";
+    document.getElementById("moviePlayBtn").onclick = function () { playMovie(); };
+    updateMovieFavBtn();
+    loadMovieExtra(item);
+  }
+  async function playMovie() {
+    try {
+      var data = await api("/api/sources/" + movieDetail.tmdbId);
+      var url = data.sources && data.sources[0] && data.sources[0].url;
+      if (!url) throw new Error("no source");
+      openPlayer(url, movieDetail.title, data.sources);
+    } catch (e) {
+      document.getElementById("movieStatus").textContent = t("playFailed");
+    }
+  }
+  // ===== FREE DOWNLOAD + m4s -> MP4 CONVERTER (2026-10-31) =====
+  // Streaming is free, downloading was going to be paid, user dropped
+  // the payment (no PayPal/CashApp) so download is FREE for everyone.
+  // VidFast is first in the owner's 9-server list and, per the user,
+  // its player has a download button - that is still the one-click
+  // path, linked from the panel as dlVidFast.
+  // The built-in converter the user described is here too:
+  //  - downloads m4s segments (init first, then media segments, in order)
+  //  - concatenates them as-is into an MP4 (binary concat, no re-encode,
+  //    same trick as the Lenovo Flickv4 workflow: init + .m4s -> MP4)
+  //  - shows a progress bar, the exact status text, movie time
+  //    downloaded / total (e.g. 1:00:00 / 2:00:00), and a real-time
+  //    ETA in IRL minutes based on actual download speed.
+  // Honest limit: VidFast runs in a cross-origin iframe and does not
+  // give the page its segment list, so the converter cannot
+  // automatically pull a VidFast movie's m4s. It needs a direct .mpd
+  // link pasted into dlManifest, or the user uses VidFast's own
+  // download button. It does NOT fake a download.
+  var dlState = { cancel: false, running: false, chunks: [], title: "" };
+  // FIX 2026-11-01: quality buttons now control the browser/server
+  // download too, not just the ffmpeg command. Before this, the
+  // HLS branch always picked the highest BANDWIDTH variant (2160p),
+  // so a user who wanted 1080p still got a ~17 GB 2160p download
+  // that took forever. Default is 1080p (fast, ~4-5 GB), 2160p is
+  // still one tap away.
+  var dlQuality = "1080p";
+  function setDlQualityBtns() {
+    var btns = document.querySelectorAll('#downloadPanel button[onclick^="showFfmpegCommand"]');
+    btns.forEach(function (b) {
+      var q = b.getAttribute("onclick").match(/'([^']+)'/);
+      b.style.outline = (q && q[1] === dlQuality) ? "3px solid #00E5FF" : "";
+    });
+  }
+  function fmtTime(sec) {
+    sec = Math.max(0, Math.floor(sec || 0));
+    var h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s2 = sec % 60;
+    return (h ? h + ":" + String(m).padStart(2, "0") : m) + ":" + String(s2).padStart(2, "0");
+  }
+  function fmtMin(min) {
+    if (!isFinite(min) || min < 0) return "Calculating...";
+    if (min < 1) return "Less than 1 real minute left";
+    return "About " + Math.ceil(min) + " real minute" + (Math.ceil(min) === 1 ? "" : "s") + " left";
+  }
+  function parseIsoDuration(str) {
+    if (!str) return 0;
+    var m = str.match(/PT(?:(\d+(?:\.\d+)?)H)?(?:(\d+(?:\.\d+)?)M)?(?:(\d+(?:\.\d+)?)S)?/);
+    if (!m) return 0;
+    return (parseFloat(m[1] || 0) * 3600) + (parseFloat(m[2] || 0) * 60) + parseFloat(m[3] || 0);
+  }
+  function pickVidFast(sources) {
+    if (!sources || !sources.length) return null;
+    for (var i = 0; i < sources.length; i++) {
+      if (((sources[i].name || "") + "").toLowerCase().indexOf("vidfast") !== -1) return sources[i];
+    }
+    return sources[0];
+  }
+  function openDownloadPanel(title, vidfastUrl) {
+    dlState.cancel = false;
+    dlQuality = "1080p"; setDlQualityBtns();
+    dlState.title = title || "";
+    document.getElementById("dlTitle").textContent = title || "";
+    document.getElementById("dlStatus").textContent = "";
+    document.getElementById("dlBar").style.width = "0%";
+    document.getElementById("dlMovieTime").textContent = "";
+    document.getElementById("dlEta").textContent = "";
+    document.getElementById("dlDetail").textContent = "";
+    document.getElementById("dlSave").style.display = "none";
+    document.getElementById("dlFfmpeg").style.display = "none"; document.getElementById("dlFfmpeg").value = ""; document.getElementById("dlCopyFfmpeg").style.display = "none"; document.getElementById("dlFfmpegNote").textContent = "";
+    if (vidfastUrl) document.getElementById("dlVidFast").href = vidfastUrl;
+    document.getElementById("downloadPanel").classList.remove("hidden");
+    document.getElementById("downloadPanel").scrollIntoView();
+  }
+  function closeDownloadPanel() {
+    dlState.cancel = true;
+    document.getElementById("downloadPanel").classList.add("hidden");
+  }
+  function cancelDownloadConvert() { dlState.cancel = true; document.getElementById("dlStatus").textContent = "Cancelled."; }
+  async function downloadMovie() {
+    try {
+      var data = await api("/api/sources/" + movieDetail.tmdbId);
+      var s = pickVidFast(data.sources);
+      openDownloadPanel(movieDetail.title, s ? s.url : "");
+    } catch (e) { document.getElementById("movieStatus").textContent = t("downloadFailed"); }
+  }
+  async function downloadShowEpisode(epNum) {
+    try {
+      var data = await api("/api/tv/sources/" + showDetail.tmdbId + "/" + showSeason + "/" + epNum);
+      var s = pickVidFast(data.sources);
+      openDownloadPanel(showDetail.title + " S" + showSeason + "E" + epNum, s ? s.url : "");
+    } catch (e) { document.getElementById("showStatus").textContent = t("downloadFailed"); }
+  }
+  function downloadCurrentPlayer() {
+    var s = pickVidFast(playerSources);
+    var url = s ? s.url : document.getElementById("playerFrame").src;
+    var title = document.getElementById("playerTitle").textContent || "";
+    openDownloadPanel(title, url);
+  }
+  function isProxyUrl(url) { return url.indexOf("/api/proxy") !== -1; }
+  function startDownloadViaProxy() {
+    var manifestUrl = document.getElementById("dlManifest").value.trim();
+    if (!manifestUrl) { document.getElementById("dlStatus").textContent = "Paste the master.m3u8 link first, then tap Download via server."; return; }
+    if (manifestUrl.indexOf("http") !== 0) { document.getElementById("dlStatus").textContent = "That link looks incomplete - paste the FULL link starting with https://."; return; }
+    if (manifestUrl.indexOf("/api/proxy") === -1) {
+      document.getElementById("dlManifest").value = API_BASE + "/api/proxy?url=" + encodeURIComponent(manifestUrl);
+    }
+    document.getElementById("dlStatus").textContent = "Downloading via ZaquiTV server - this is the no-PC route. If the CDN token is IP-locked, the server will get 403 too, and you will need a PC + ffmpeg instead.";
+    startDownloadConvert();
+  }
+  async function fetchVid(url) {
+    // 403 openresty from moon.goldenkite.top / echonorth.top is hotlink
+    // protection, NOT a GET-method problem - fetch already uses GET.
+    // Those CDNs only serve a stream to a request that looks like it
+    // came from the VidFast player: Referer = vidfast.vc, plus any
+    // cookies the player set. Browser fetch cannot set a Referer
+    // header directly (forbidden header), but the referrer option
+    // does set it.
+    // CORS trap found 2026-10-31: fetch with credentials:include
+    // FAILS outright (NetworkError) when the CDN returns
+    // Access-Control-Allow-Origin: * , because credentialed CORS
+    // requires a specific origin, not *. So try plain first (works
+    // with CORS *), and only fall back to credentials:include if
+    // plain throws a NetworkError. A 403 response is NOT retried -
+    // that is the server rejecting the request, not CORS.
+    var opts = { referrer: "https://vidfast.vc/", referrerPolicy: "no-referrer-when-downgrade" };
+    if (isProxyUrl(url)) {
+      url = url + (url.indexOf("?") !== -1 ? "&" : "?") + "token=" + encodeURIComponent(token());
+      opts.headers = { Authorization: "Bearer " + token(), "x-zaquitv-token": token() };
+    }
+    try {
+      return await fetch(url, opts);
+    } catch (e) {
+      var opts2 = { credentials: "include", referrer: "https://vidfast.vc/", referrerPolicy: "no-referrer-when-downgrade" };
+      if (isProxyUrl(url)) { opts2.headers = { Authorization: "Bearer " + token(), "x-zaquitv-token": token() }; }
+      return await fetch(url, opts2);
+    }
+  }
+  async function downloadSegmentList(initUrl, segUrls, segDurs, totalSec) {
+    // FIX 2026-11-01: DO NOT hold the whole movie in RAM.
+    // Old code did dlState.chunks.push(buf) for every segment, then
+    // new Blob(chunks) at the end. A 6.3 GB 1080p movie on an 8 GB
+    // laptop = Windows + browser + 6.3 GB in RAM = gray screen /
+    // tab abort / blue screen, exactly what happened 3 times on
+    // No Way Home. New code: if the browser supports it, ask where
+    // to save FIRST (pick your flash drive / D:), then write each
+    // segment straight to disk as it arrives. Memory stays ~one
+    // segment (~4 MB), not the whole movie. If the browser does NOT
+    // support direct-to-disk (Firefox does not support
+    // showSaveFilePicker), warn clearly and fall back to the old
+    // RAM method only for small files - for a full movie, use
+    // Chrome/Edge, or ffmpeg on PC, instead of crashing again.
+    var statusEl = document.getElementById("dlStatus");
+    var startTime = Date.now();
+    var bytes = 0;
+    dlState.chunks = [];
+    // Safari / iOS support 2026-11-01: Safari ships ONLY OPFS, no
+    // showSaveFilePicker in any version (verified via web search
+    // 2026-11-01). Chrome on iPhone is WebKit too, so it also has
+    // no picker. OPFS = Origin Private File System, disk-backed,
+    // not RAM, available in Safari 15.2+, Firefox 111+, Chrome.
+    // So: 1) showSaveFilePicker if available (Chrome/Edge desktop,
+    // real file, best), 2) else OPFS (Safari/Firefox/iOS, file
+    // written to browser disk as it downloads, then exported to
+    // Downloads at the end via a disk-backed File, not JS RAM),
+    // 3) else RAM fallback with a clear warning.
+    var useDisk = !!window.showSaveFilePicker;
+    var useOpfs = false;
+    var writer = null, fileHandle = null, opfsFile = null;
+    var fileName = (dlState.title || "movie").replace(/[^a-z0-9]+/gi, "_") + ".mp4";
+    // Picker-first writer from startDownloadConvert (click time).
+    // Use it here, do NOT call the picker again after network fetches.
+    if (dlState.pendingWriter) {
+      writer = dlState.pendingWriter; fileHandle = dlState.pendingHandle;
+      dlState.pendingWriter = null; dlState.pendingHandle = null;
+      useDisk = true;
+      try { var ckE = JSON.parse(localStorage.getItem("zaquitv_dl_" + fileName) || "null"); if (ckE && ckE.done > 0) await writer.seek(ckE.bytes || 0); } catch (e) {}
+      statusEl.textContent = "Saving straight to disk as it downloads - not RAM. Picked: " + fileName;
+    } else if (useDisk) {
+      try {
+        fileHandle = await window.showSaveFilePicker({ suggestedName: fileName, types: [{ description: "MP4 video", accept: { "video/mp4": [".mp4"] } }] });
+        writer = await fileHandle.createWritable();
+        var ckD = null; try { ckD = JSON.parse(localStorage.getItem("zaquitv_dl_" + fileName) || "null"); } catch (e) {}
+        if (ckD && ckD.done > 0) { try { await writer.seek(ckD.bytes || 0); } catch (e) {} }
+        statusEl.textContent = "Saving straight to disk as it downloads - not RAM. Picked: " + fileName;
+      } catch (e) {
+        if (String(e && e.name) === "AbortError") throw new Error("cancelled");
+        useDisk = false;
+      }
+    }
+    if (!useDisk && navigator.storage && navigator.storage.getDirectory) {
+      try {
+        var opfsRoot = await navigator.storage.getDirectory();
+        // Resume: do NOT truncate an existing OPFS partial. If a
+        // checkpoint exists, open the existing file, else create it.
+        var ck0 = null; try { ck0 = JSON.parse(localStorage.getItem("zaquitv_dl_" + fileName) || "null"); } catch (e) {}
+        fileHandle = await opfsRoot.getFileHandle(fileName, { create: true });
+        writer = await fileHandle.createWritable();
+        if (ck0 && ck0.done > 0 && ck0.total) {
+          try { await writer.seek(ck0.bytes || 0); } catch (e) {}
+        }
+        useOpfs = true;
+        statusEl.textContent = "Saving to browser disk (OPFS, Safari/iOS mode) as it downloads - not RAM. File will export to Downloads when finished.";
+      } catch (e) { useOpfs = false; }
+    }
+    if (!useDisk && !useOpfs) {
+      // SAFETY FIX 2026-11-02: NEVER fall back to RAM for a full
+      // movie. Old code warned, then pushed every segment into
+      // RAM anyway, and that cooked the 8GB laptop when the picker
+      // did not appear. Now: stop, do not download, tell the user
+      // to use Chrome/Edge disk mode or ffmpeg to D: instead.
+      throw new Error("No disk save available - the file picker did not appear, so I stopped instead of using RAM and cooking the laptop. Use Chrome/Edge on PC (picker appears on click) or ffmpeg to D: instead.");
+    }
+    async function writeChunk(buf) {
+      if (writer) await writer.write(buf);
+      else dlState.chunks.push(buf);
+      bytes += buf.byteLength;
+    }
+    // RESUME CHECKPOINT 2026-11-01 (resume_long_segmented_downloads):
+    // Persist done/total/bytes to localStorage after each segment.
+    // On restart with a FRESH master link, if the checkpoint matches
+    // this movie + total, resume from the next segment instead of
+    // wiping 97%. RAM mode cannot resume (chunks are lost on abort).
+    var ckKey = "zaquitv_dl_" + fileName;
+    var ck = null; try { ck = JSON.parse(localStorage.getItem(ckKey) || "null"); } catch (e) {}
+    var resumeFrom = 0;
+    if (ck && ck.total === segUrls.length && ck.done > 0 && ck.done < segUrls.length && (useDisk || useOpfs)) {
+      resumeFrom = ck.done;
+      bytes = ck.bytes || 0;
+      statusEl.textContent = "Resuming from checkpoint: " + resumeFrom + " / " + segUrls.length + " segments already saved (" + (bytes / 1048576).toFixed(1) + " MB). Continuing from segment " + (resumeFrom + 1) + " - get a fresh link if the old one expired.";
+    } else if (ck && ck.total !== segUrls.length) {
+      try { localStorage.removeItem(ckKey); } catch (e) {}
+    }
+    var startIdx = resumeFrom;
+    if (startIdx === 0) {
+      var initRes = await fetchVid(initUrl);
+      if (!initRes.ok) throw new Error("init segment HTTP " + initRes.status);
+      var initBuf = await initRes.arrayBuffer();
+      await writeChunk(initBuf);
+    }
+    for (var i = startIdx; i < segUrls.length; i++) {
+      if (dlState.cancel) throw new Error("cancelled");
+      var segRes = await fetchVid(segUrls[i]);
+      if (!segRes.ok) {
+        try { localStorage.setItem(ckKey, JSON.stringify({ done: i, total: segUrls.length, bytes: bytes, fileName: fileName })); } catch (e) {}
+        throw new Error("segment " + (i + 1) + " HTTP " + segRes.status + " - checkpoint saved at " + i + " / " + segUrls.length + ", resume with a fresh link instead of restarting");
+      }
+      var buf = await segRes.arrayBuffer();
+      await writeChunk(buf);
+      var done = i + 1;
+      try { localStorage.setItem(ckKey, JSON.stringify({ done: done, total: segUrls.length, bytes: bytes, fileName: fileName })); } catch (e) {}
+      var pct = Math.round((done / segUrls.length) * 100);
+      var movieDoneSec = 0;
+      for (var j = 0; j < done; j++) movieDoneSec += segDurs[j] || 0;
+      var elapsedSec = Math.max(1, (Date.now() - startTime) / 1000);
+      var speed = bytes / elapsedSec;
+      var avgSegBytes = bytes / done;
+      var remainingBytes = Math.max(0, avgSegBytes * (segUrls.length - done));
+      var etaMin = speed > 0 ? (remainingBytes / speed) / 60 : NaN;
+      document.getElementById("dlBar").style.width = pct + "%";
+      document.getElementById("dlMovieTime").textContent = fmtTime(movieDoneSec) + " / " + fmtTime(totalSec) + " of movie downloaded";
+      document.getElementById("dlEta").textContent = fmtMin(etaMin);
+      document.getElementById("dlDetail").textContent = done + " / " + segUrls.length + " segments - " + (bytes / 1048576).toFixed(1) + " MB - " + pct + "%";
+      statusEl.textContent = "Your movie is being downloaded and converted from m4s segments to mp4 please wait";
+    }
+    if (writer) {
+      try { localStorage.removeItem("zaquitv_dl_" + fileName); } catch (e) {}
+      await writer.close();
+      document.getElementById("dlBar").style.width = "100%";
+      document.getElementById("dlMovieTime").textContent = fmtTime(totalSec) + " / " + fmtTime(totalSec) + " of movie downloaded";
+      document.getElementById("dlEta").textContent = "Finished";
+      if (useOpfs) {
+        // OPFS file is disk-backed, not JS RAM. Export it to the
+        // user's real Downloads folder via a File URL - the browser
+        // streams it from disk, it does not re-load the whole movie
+        // into JS memory.
+        // SAVE MP4 NEXT TIME FIX 2026-11-01: auto-click alone fails
+        // on iOS Safari ("task failed" on a 6 GB Blob download after a
+        // long async run, no user gesture). So: keep a MANUAL Save MP4
+        // button visible, always. Tapping it is a real user gesture,
+        // so Safari allows the export, and it re-creates the OPFS
+        // File URL on tap, so if the auto export failed, the file
+        // is still in OPFS and can be exported again, not lost.
+        try {
+          opfsFile = await fileHandle.getFile();
+          var opfsUrl = URL.createObjectURL(opfsFile);
+          var save2 = document.getElementById("dlSave");
+          save2.href = opfsUrl; save2.download = fileName; save2.style.display = "inline";
+          save2.textContent = "Save MP4 - tap to export";
+          dlState.opfsHandle = fileHandle; dlState.opfsFileName = fileName;
+          save2.onclick = async function (ev) {
+            try {
+              var f = await dlState.opfsHandle.getFile();
+              save2.href = URL.createObjectURL(f); save2.download = dlState.opfsFileName;
+              statusEl.textContent = "Exporting from browser disk - tap Save MP4 again if Safari asks. File: " + dlState.opfsFileName;
+            } catch (e) { statusEl.textContent = "Export failed: " + e.message + " - file is still in OPFS under " + dlState.opfsFileName + ", tap Save MP4 again."; ev.preventDefault(); }
+          };
+          statusEl.textContent = "Finished - saved to browser disk. TAP Save MP4 to export to Downloads (auto export may fail on iOS, manual tap works). File: " + fileName;
+        } catch (e) {
+          statusEl.textContent = "Finished in browser disk (OPFS). Export failed: " + e.message + " - file is still in OPFS under " + fileName + ", tap Save MP4 to retry.";
+          var save3 = document.getElementById("dlSave"); save3.style.display = "inline"; save3.textContent = "Save MP4 - tap to export";
+        }
+        return;
+      }
+      statusEl.textContent = "Finished - saved straight to disk, no Save click needed. File: " + fileName;
+      return;
+    }
+    try { localStorage.removeItem("zaquitv_dl_" + fileName); } catch (e) {}
+    var blob = new Blob(dlState.chunks, { type: "video/mp4" });
+    var url = URL.createObjectURL(blob);
+    var save = document.getElementById("dlSave");
+    save.href = url;
+    save.download = fileName;
+    save.style.display = "inline";
+    document.getElementById("dlBar").style.width = "100%";
+    document.getElementById("dlMovieTime").textContent = fmtTime(totalSec) + " / " + fmtTime(totalSec) + " of movie downloaded";
+    document.getElementById("dlEta").textContent = "Finished";
+    statusEl.textContent = "Finished - your movie is ready. Click Save MP4.";
+  }
+
+  function showFfmpegCommand(quality) {
+    dlQuality = quality; setDlQualityBtns();
+    var manifestUrl = document.getElementById("dlManifest").value.trim();
+    if (!manifestUrl) { document.getElementById("dlStatus").textContent = "Paste the master.m3u8 link first, then pick a quality."; return; }
+    if (manifestUrl.indexOf("http") !== 0) { document.getElementById("dlStatus").textContent = "That link looks incomplete - paste the FULL link starting with https://, not just the file name."; return; }
+    // VidFast program order, proven 2026-10-31 on No Way Home:
+    // Program 0 = 2160p video 0:0 + audio 0:1, Program 1 = 1080p 0:2 + 0:3,
+    // Program 2 = 720p 0:4 + 0:5, Program 3 = 480p 0:6 + 0:7.
+    // If a movie has no 2160p, the mapping shifts down - ffmpeg will
+    // say "Stream map matches no streams", then try the next lower quality,
+    // or run the same command without -map to get the highest available.
+    var map = { "2160p": "-map 0:0 -map 0:1", "1080p": "-map 0:2 -map 0:3", "720p": "-map 0:4 -map 0:5", "480p": "-map 0:6 -map 0:7" }[quality] || "";
+    var referer = document.getElementById("dlVidFast").href || "https://vidfast.vc/";
+    if (!referer || referer === "#") referer = "https://vidfast.vc/";
+    var title = (dlState.title || "movie").replace(/[^a-z0-9]+/gi, "_");
+    var out = "D:\\" + title + "-" + quality + ".mp4";
+    var cmd = 'ffmpeg -headers "Referer: ' + referer + '" -i "' + manifestUrl + '" ' + map + ' -c copy "' + out + '"';
+    var ta = document.getElementById("dlFfmpeg");
+    ta.value = cmd; ta.style.display = "block";
+    document.getElementById("dlCopyFfmpeg").style.display = "inline";
+    document.getElementById("dlFfmpegNote").textContent = "Paste this in PowerShell on your PC and let it run. It saves to D:, not C:. 2160p is about 11 GB for a 2.5 hour movie, 1080p about 4-5 GB, 480p about 1-2 GB. Copy a fresh master.m3u8 link first - links expire fast.";
+    document.getElementById("dlStatus").textContent = quality + " selected - browser/server download will use " + quality + " too. Command ready - copy it and run it in PowerShell.";
+  }
+  function copyFfmpegCommand() {
+    var ta = document.getElementById("dlFfmpeg");
+    if (navigator.clipboard && navigator.clipboard.writeText) { navigator.clipboard.writeText(ta.value); }
+    else { ta.select(); document.execCommand("copy"); }
+    document.getElementById("dlStatus").textContent = "ffmpeg command copied - paste it in PowerShell.";
+  }
+  async function startDownloadConvert() {
+    if (dlState.running) return;
+    // PICKER-FIRST FIX 2026-11-02: the file picker MUST be called
+    // here, on the click itself, before any network fetch. Old code
+    // called it in downloadSegmentList AFTER fetching master +
+    // variant playlists through the server proxy — by then the
+    // user gesture had expired, the picker never appeared, and the
+    // download fell back to RAM and cooked the 8GB laptop. Picker
+    // first = picker actually appears = disk, not RAM.
+    var earlyFileName = (dlState.title || "movie").replace(/[^a-z0-9]+/gi, "_") + ".mp4";
+    if (window.showSaveFilePicker) {
+      try {
+        var earlyHandle = await window.showSaveFilePicker({ suggestedName: earlyFileName, types: [{ description: "MP4 video", accept: { "video/mp4": [".mp4"] } }] });
+        dlState.pendingWriter = await earlyHandle.createWritable();
+        dlState.pendingHandle = earlyHandle;
+      } catch (e) {
+        if (String(e && e.name) === "AbortError") { document.getElementById("dlStatus").textContent = "Cancelled - pick a file to save to disk first."; return; }
+        dlState.pendingWriter = null; dlState.pendingHandle = null;
+      }
+    }
+    var manifestUrl = document.getElementById("dlManifest").value.trim();
+    if (!manifestUrl) { try { if (dlState.pendingWriter) await dlState.pendingWriter.close(); } catch (e) {} dlState.pendingWriter = null; dlState.pendingHandle = null; document.getElementById("dlStatus").textContent = "Paste a .m3u8 or .mpd link first, or use Open VidFast above."; return; }
+    if (manifestUrl.indexOf("http") !== 0) { try { if (dlState.pendingWriter) await dlState.pendingWriter.close(); } catch (e) {} dlState.pendingWriter = null; dlState.pendingHandle = null; document.getElementById("dlStatus").textContent = "That link looks incomplete - paste the FULL link starting with https://, not just the file name. In the Network tab, right-click master.m3u8 > Copy link address."; return; }
+    dlState.running = true; dlState.cancel = false; dlState.chunks = [];
+    var statusEl = document.getElementById("dlStatus");
+    statusEl.textContent = "Your movie is being downloaded and converted from m4s segments to mp4 please wait";
+    try {
+      if (manifestUrl.indexOf(".m3u8") !== -1) {
+        var masterRes = await fetchVid(manifestUrl);
+        if (!masterRes.ok) throw new Error("master m3u8 HTTP " + masterRes.status);
+        var masterText = await masterRes.text();
+        var variantUrl = manifestUrl;
+        if (masterText.indexOf("#EXT-X-STREAM-INF") !== -1) {
+          var lines = masterText.split(/\r?\n/);
+          var variants = [], curBw = 0, curH = 0;
+          for (var li = 0; li < lines.length; li++) {
+            var lm = lines[li].match(/BANDWIDTH=(\d+)/);
+            var rm = lines[li].match(/RESOLUTION=\d+x(\d+)/);
+            if (lm) curBw = parseInt(lm[1], 10);
+            if (rm) curH = parseInt(rm[1], 10);
+            else if (lines[li] && lines[li].charAt(0) !== "#" && lines[li].trim()) {
+              variants.push({ url: lines[li].trim(), bw: curBw, h: curH });
+              curBw = 0; curH = 0;
+            }
+          }
+          if (!variants.length) throw new Error("no variant playlist in master m3u8");
+          // Respect the quality button: exact height match first
+          // (also matches index-s1080p-... style URLs when RESOLUTION
+          // is missing), else the highest variant at or below the
+          // requested height, else the lowest available. No dlQuality
+          // / no match at all falls back to highest bandwidth (old behavior).
+          var wantH = { "2160p": 2160, "1080p": 1080, "720p": 720, "480p": 480 }[dlQuality] || 0;
+          var chosen = null;
+          if (wantH) {
+            variants.forEach(function (v) {
+              if (v.h === wantH || v.url.indexOf("-s" + dlQuality + "-") !== -1) chosen = v;
+            });
+            if (!chosen) {
+              var below = variants.filter(function (v) { return v.h && v.h <= wantH; });
+              if (below.length) chosen = below.sort(function (a, b) { return b.h - a.h; })[0];
+            }
+          }
+          if (!chosen) chosen = variants.sort(function (a, b) { return b.bw - a.bw; })[0];
+          variantUrl = new URL(chosen.url, manifestUrl).href;
+          document.getElementById("dlDetail").textContent = "Downloading at " + dlQuality + " (variant " + chosen.url.split("/").pop() + ")";
+        }
+        var varRes = await fetchVid(variantUrl);
+        if (!varRes.ok) throw new Error("variant m3u8 HTTP " + varRes.status);
+        var varText = await varRes.text();
+        var vLines = varText.split(/\r?\n/);
+        var initUrl = null, segUrls = [], segDurs = [], pendingDur = 0;
+        for (var vi = 0; vi < vLines.length; vi++) {
+          var vl = vLines[vi].trim();
+          var mapM = vl.match(/#EXT-X-MAP:URI="([^"]+)"/);
+          if (mapM) initUrl = new URL(mapM[1], variantUrl).href;
+          var infM = vl.match(/#EXTINF:([\d.]+)/);
+          if (infM) pendingDur = parseFloat(infM[1]);
+          else if (vl && vl.charAt(0) !== "#") { segUrls.push(new URL(vl, variantUrl).href); segDurs.push(pendingDur); pendingDur = 0; }
+        }
+        if (!segUrls.length) throw new Error("no segments in variant m3u8");
+        if (!initUrl) throw new Error("variant m3u8 has no EXT-X-MAP init segment - this converter needs fMP4 init + m4s");
+        var totalSec = 0; segDurs.forEach(function (d) { totalSec += d; });
+        await downloadSegmentList(initUrl, segUrls, segDurs, totalSec);
+      } else {
+        var res = await fetchVid(manifestUrl);
+        if (!res.ok) throw new Error("manifest HTTP " + res.status);
+        var xmlText = await res.text();
+        var parser = new DOMParser();
+        var xml = parser.parseFromString(xmlText, "application/xml");
+        var mpd = xml.querySelector("MPD");
+        var totalSec2 = parseIsoDuration(mpd ? mpd.getAttribute("mediaPresentationDuration") : "");
+        var sets = xml.querySelectorAll("AdaptationSet");
+        var videoSet = null;
+        sets.forEach(function (set) { if (!videoSet && (set.getAttribute("mimeType") || "").indexOf("video") !== -1) videoSet = set; });
+        if (!videoSet) videoSet = sets[0];
+        if (!videoSet) throw new Error("no AdaptationSet in manifest");
+        var tmpl = videoSet.querySelector("SegmentTemplate");
+        if (!tmpl) throw new Error("manifest has no SegmentTemplate - this converter only handles SegmentTemplate DASH");
+        var timescale = parseFloat(tmpl.getAttribute("timescale") || "1");
+        var segDurSec = parseFloat(tmpl.getAttribute("duration") || "0") / timescale;
+        var startNum = parseInt(tmpl.getAttribute("startNumber") || "1", 10);
+        var mediaTmpl = tmpl.getAttribute("media") || "";
+        var initTmpl = tmpl.getAttribute("initialization") || "";
+        var rep = videoSet.querySelector("Representation");
+        var repId = rep ? rep.getAttribute("id") : "";
+        if (!segDurSec || !totalSec2) throw new Error("could not read durations from manifest");
+        var totalSegs = Math.ceil(totalSec2 / segDurSec);
+        var base = manifestUrl.slice(0, manifestUrl.lastIndexOf("/") + 1);
+        function segUrl(tmplStr, num) { return new URL(tmplStr.replace(/\$RepresentationID\$/g, repId).replace(/\$Number\$/g, String(num)), base).href; }
+        var segUrls2 = [], segDurs2 = [];
+        for (var n = startNum; n < startNum + totalSegs; n++) { segUrls2.push(segUrl(mediaTmpl, n)); segDurs2.push(segDurSec); }
+        await downloadSegmentList(segUrl(initTmpl, startNum), segUrls2, segDurs2, totalSec2);
+      }
+    } catch (e) {
+      if (String(e.message) !== "cancelled") {
+        statusEl.textContent = "Download failed: " + e.message + ". If it says NetworkError, the CDN blocked the browser fetch (CORS / Referer / expired link) - copy a fresh full master.m3u8 link and try again, or use Open VidFast above.";
+      }
+    } finally { dlState.running = false; }
+  }
+
+  // ===== TRAILERS + RICHER DETAILS + NEXT EPISODE (2026-10-30) =====
+  function extraHtml(d, title) {
+    var parts = [];
+    if (d.voteAverage) parts.push("★ " + Number(d.voteAverage).toFixed(1));
+    if (d.runtime) parts.push(d.runtime + " min");
+    if (d.firstAirDate) parts.push(d.firstAirDate.slice(0, 4));
+    if (d.genres && d.genres.length) parts.push(d.genres.join(" · "));
+    if (d.cast && d.cast.length) parts.push("Cast: " + d.cast.join(", "));
+    var trailer = d.trailerKey
+      ? '<a href="https://www.youtube.com/watch?v=' + d.trailerKey + '" target="_blank" rel="noopener" style="color:#00E5FF;">▶ Tráiler</a>'
+      : '<a href="https://www.youtube.com/results?search_query=' + encodeURIComponent(title + " trailer") + '" target="_blank" rel="noopener" style="color:#00E5FF;">▶ Buscar tráiler</a>';
+    return (parts.length ? "<div>" + escapeHtml(parts.join(" · ")) + "</div>" : "") + "<div>" + trailer + "</div>";
+  }
+  async function loadMovieExtra(item) {
+    var el = document.getElementById("movieExtra");
+    el.innerHTML = "";
+    try {
+      var d = await api("/api/movie/" + item.tmdbId + "?lang=" + tmdbLang());
+      el.innerHTML = extraHtml(d, item.title);
+    } catch (e) {
+      el.innerHTML = extraHtml({}, item.title);
+    }
+  }
+  function renderShowExtra(data) {
+    document.getElementById("showExtra").innerHTML = extraHtml(data, data.title);
+  }
+  function saveNextEp(showId, season, episode) {
+    try {
+      var m = JSON.parse(localStorage.getItem("zaquitvweb_next_ep") || "{}");
+      m[showId] = { season: season, episode: episode };
+      localStorage.setItem("zaquitvweb_next_ep", JSON.stringify(m));
+    } catch (e) {}
+  }
+  function renderNextEpRow() {
+    var row = document.getElementById("nextEpRow");
+    row.innerHTML = "";
+    if (!showDetail) return;
+    var m = {};
+    try { m = JSON.parse(localStorage.getItem("zaquitvweb_next_ep") || "{}"); } catch (e) {}
+    var last = m[showDetail.tmdbId];
+    if (!last) return;
+    var seasons = (showDetail.seasons || []).filter(function (s) { return s.episodeCount > 0; }).sort(function (a, b) { return a.seasonNumber - b.seasonNumber; });
+    var cur = null;
+    seasons.forEach(function (s) { if (s.seasonNumber === last.season) cur = s; });
+    if (!cur) return;
+    var nextSeason = last.season, nextEp = last.episode + 1;
+    if (nextEp > cur.episodeCount) {
+      var idx = seasons.indexOf(cur);
+      if (idx === -1 || idx + 1 >= seasons.length) return;
+      nextSeason = seasons[idx + 1].seasonNumber; nextEp = 1;
+    }
+    var btn = document.createElement("button");
+    btn.className = "primary";
+    btn.textContent = t("nextEp") + "S" + nextSeason + "E" + nextEp;
+    btn.onclick = function () {
+      showSeason = nextSeason;
+      document.querySelectorAll("#seasons button").forEach(function (b) { b.classList.remove("active"); });
+      loadEpisodes();
+      playShowEpisode(nextEp, "");
+    };
+    row.appendChild(btn);
+  }
+
+  // ===== SEARCH ALL (2026-10-30) =====
+  async function doSearchAll(qIn) {
+    var q = (qIn || (document.getElementById("allQ") ? document.getElementById("allQ").value : "") || "").trim();
+    if (!q) return;
+    document.getElementById("showsPanel").classList.add("hidden");
+    document.getElementById("moviesPanel").classList.add("hidden");
+    document.getElementById("livePanel").classList.add("hidden");
+    document.getElementById("vodPanel").classList.add("hidden");
+    document.getElementById("favsPanel").classList.add("hidden");
+    document.getElementById("allPanel").classList.remove("hidden");
+    document.getElementById("allStatus").textContent = t("searching");
+    try {
+      var m = await api("/api/search/movie?q=" + encodeURIComponent(q) + "&lang=" + tmdbLang());
+      var tv = await api("/api/search/tv?q=" + encodeURIComponent(q) + "&lang=" + tmdbLang());
+      var mg = document.getElementById("allMovieGrid"); mg.innerHTML = "";
+      (m.results || []).forEach(function (item) { mg.appendChild(showCard(item, function () { backFromAll(); gotoTab("movies"); openMovieDetail(item); })); });
+      var sg = document.getElementById("allShowGrid"); sg.innerHTML = "";
+      (tv.results || []).forEach(function (item) { sg.appendChild(showCard(item, function () { backFromAll(); gotoTab("shows"); loadShowDetail(item.tmdbId); })); });
+      document.getElementById("allStatus").textContent = ((m.results || []).length + (tv.results || []).length) + " " + t("results");
+    } catch (e) { document.getElementById("allStatus").textContent = t("failed"); }
+  }
+  function backFromAll() {
+    document.getElementById("allPanel").classList.add("hidden");
+    gotoTab(currentTab);
+    if (currentTab === "shows" && !lastShowLoaded) loadTrendingShows();
+    if (currentTab === "movies" && !lastMovieLoaded) loadTrendingMovies();
+    if (currentTab === "live") loadLive();
+    if (currentTab === "favs") renderFavs();
+  }
+
+  // ===== TV REMOTE / D-PAD NAVIGATION (2026-10-30) =====
+  document.addEventListener("keydown", function (e) {
+    var tag = (e.target && e.target.tagName) || "";
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") {
+      if (e.key === "Escape" && e.target) e.target.blur();
+      return;
+    }
+    if (e.key !== "ArrowDown" && e.key !== "ArrowRight" && e.key !== "ArrowUp" && e.key !== "ArrowLeft" && e.key !== "Backspace") return;
+    if (e.key === "Backspace") {
+      if (playerOpen) { closePlayer(); return; }
+      if (!document.getElementById("movieDetail").classList.contains("hidden")) { backToMovieGrid(); return; }
+      if (!document.getElementById("showDetail").classList.contains("hidden")) { backToShowGrid(); return; }
+      return;
+    }
+    var els = Array.prototype.filter.call(document.querySelectorAll("button, a[href], input, select"), function (el) {
+      return el.offsetParent !== null && !el.disabled;
+    });
+    if (!els.length) return;
+    var cur = els.indexOf(document.activeElement);
+    var next = (e.key === "ArrowDown" || e.key === "ArrowRight") ? (cur + 1) % els.length : (cur - 1 + els.length) % els.length;
+    e.preventDefault();
+    els[next].focus();
+    try { els[next].scrollIntoView({ block: "nearest" }); } catch (err) {}
+  });
+
+  // ===== FAVORITES (saved in this browser only) =====
+  function loadFavs() {
+    try { return JSON.parse(localStorage.getItem("zaquitvweb_favs") || "[]"); } catch (e) { return []; }
+  }
+  function saveFavs(list) {
+    try { localStorage.setItem("zaquitvweb_favs", JSON.stringify(list)); } catch (e) {}
+  }
+  function favIndex(list, kind, id) {
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].kind === kind && list[i].id === id) return i;
+    }
+    return -1;
+  }
+  function toggleFav(item) {
+    var list = loadFavs();
+    var idx = favIndex(list, item.kind, item.id);
+    if (idx === -1) list.unshift(item); else list.splice(idx, 1);
+    saveFavs(list);
+    // Server copy, fire-and-forget: localStorage stays the cache, so the
+    // button still works instantly if the server copy is not live yet.
+    try {
+      if (idx === -1) api("/api/favs", { method: "POST", body: JSON.stringify(item) }).catch(function () {});
+      else api("/api/favs/" + item.kind + "/" + item.id, { method: "DELETE" }).catch(function () {});
+    } catch (e) {}
+    return idx === -1;
+  }
+  // Pull the server copy on Favorites open; if it differs, it wins.
+  async function syncFavsFromServer() {
+    try {
+      var data = await api("/api/favs");
+      var serverList = (data.favs || []).map(function (f) { return { kind: f.kind, id: f.id, title: f.title, posterUrl: f.posterUrl || "", overview: f.overview || "", releaseDate: f.releaseDate || "" }; });
+      if (JSON.stringify(serverList) !== JSON.stringify(loadFavs())) { saveFavs(serverList); renderFavs(); }
+    } catch (e) {}
+  }
+  function updateShowFavBtn() {
+    var btn = document.getElementById("showFavBtn");
+    if (!showDetail) return;
+    btn.textContent = favIndex(loadFavs(), "show", showDetail.tmdbId) !== -1 ? t("removeFav") : t("addFav");
+  }
+  function updateMovieFavBtn() {
+    var btn = document.getElementById("movieFavBtn");
+    if (!movieDetail) return;
+    btn.textContent = favIndex(loadFavs(), "movie", movieDetail.tmdbId) !== -1 ? t("removeFav") : t("addFav");
+  }
+  function toggleShowFav() {
+    if (!showDetail) return;
+    toggleFav({ kind: "show", id: showDetail.tmdbId, title: showDetail.title, posterUrl: showDetail.posterUrl || "", overview: showDetail.overview || "", releaseDate: showDetail.firstAirDate || showDetail.releaseDate || "" });
+    updateShowFavBtn();
+  }
+  function toggleMovieFav() {
+    if (!movieDetail) return;
+    toggleFav({ kind: "movie", id: movieDetail.tmdbId, title: movieDetail.title, posterUrl: movieDetail.posterUrl || "", overview: movieDetail.overview || "", releaseDate: movieDetail.releaseDate || "" });
+    updateMovieFavBtn();
+  }
+  function renderFavs() {
+    var grid = document.getElementById("favsGrid");
+    grid.innerHTML = "";
+    var st = document.getElementById("favsStatus");
+    var list = loadFavs();
+    if (!list.length) { st.textContent = t("noFavs"); return; }
+    st.textContent = "";
+    list.forEach(function (fav) {
+      var item = { tmdbId: fav.id, title: fav.title, posterUrl: fav.posterUrl, overview: fav.overview, releaseDate: fav.releaseDate };
+      if (fav.kind === "show") {
+        grid.appendChild(showCard(item, function () { gotoTab("shows"); loadShowDetail(fav.id); }));
+      } else {
+        grid.appendChild(showCard(item, function () { gotoTab("movies"); openMovieDetail(item); }));
+      }
+    });
+  }
+
+  // ===== LIVE TV (iptv-org index, plays in-page with hls.js) =====
+  var liveLoaded = false, liveChannels = [], liveGroups = [], liveHls = null, liveDash = null, liveMode = "all";
+
+  // On an https page, http:// streams are blocked by the browser (mixed
+  // content), so they are hidden instead of offered as broken channels.
+  function playable(c) {
+    return !(window.location.protocol === "https:" && c.url.indexOf("http://") === 0);
+  }
+
+  // Spanish news shelf: every Telemundo feed in the list (the national
+  // East Coast feed carries the same national newscasts) plus News-group
+  // channels with "Noticias" in the name. Telemundo first, then A-Z.
+  function newsChannels() {
+    var seen = {}, out = [];
+    liveChannels.forEach(function (c) {
+      if (!playable(c)) return;
+      var n = c.name.toLowerCase();
+      var isTele = n.indexOf("telemundo") !== -1;
+      var isNews = c.group === "News" && n.indexOf("noticias") !== -1;
+      if ((isTele || isNews) && !seen[c.url]) { seen[c.url] = true; out.push(c); }
+    });
+    out.sort(function (a, b) {
+      var at = a.name.toLowerCase().indexOf("telemundo") !== -1 ? 0 : 1;
+      var bt = b.name.toLowerCase().indexOf("telemundo") !== -1 ? 0 : 1;
+      if (at !== bt) return at - bt;
+      return a.name.localeCompare(b.name);
+    });
+    return out;
+  }
+
+  function setLiveMode(mode) {
+    liveMode = mode;
+    document.getElementById("groupSelect").style.display = mode === "news" ? "none" : "";
+    renderChannels();
+  }
+  function parseM3U(text) {
+    var lines = text.split("\n");
+    var channels = [], current = null;
+    function finishCurrent() {
+      if (!current) return;
+      var ext = current.extinf;
+      // Name = after the first comma OUTSIDE quotes. Some playlists
+      // (nocords) put commas inside quoted descriptions before the real
+      // separator, and a plain split(",")[1] would return description
+      // fragments as channel names instead of the actual name.
+      var name = ext;
+      var inQ = false, cut = -1;
+      for (var i = 0; i < ext.length; i++) {
+        if (ext[i] === '"') inQ = !inQ;
+        else if (ext[i] === "," && !inQ) { cut = i; break; }
+      }
+      name = (cut === -1 ? "" : ext.slice(cut + 1)).trim();
+      var group = "Other";
+      var logo = "";
+      var gm = ext.match(/group-title="([^"]*)"/);
+      if (gm && gm[1]) group = gm[1].split(";")[0].trim() || "Other";
+      var lm = ext.match(/tvg-logo="([^"]*)"/);
+      if (lm) logo = lm[1];
+      if (name && current.url) channels.push({ name: name, group: group, logo: logo, url: current.url });
+      current = null;
+    }
+    lines.forEach(function (rawLine) {
+      var line = rawLine.trim();
+      if (!line) return;
+      if (line.indexOf("#EXTINF") === 0) {
+        finishCurrent();
+        current = { extinf: line, url: "" };
+      } else if (line.indexOf("#") === 0) {
+        return;
+      } else if (current && !current.url && line.indexOf("http") !== 0 && (line.indexOf("=") !== -1 || line.indexOf(",") !== -1)) {
+        // Pluto-style EXTINF continuation: attributes/name split over
+        // a second line. Append it to the EXTINF, don't treat it as a URL.
+        current.extinf += " " + line;
+      } else if (current) {
+        current.url = line;
+        finishCurrent();
+      }
+    });
+    finishCurrent();
+    return channels;
+  }
+  function setLiveSource(key) {
+    var found = null;
+    LIVE_SOURCES.forEach(function (s) { if (s.key === key) found = s; });
+    if (!found) found = LIVE_SOURCES[0];
+    liveSource = found.key;
+    LIVE_M3U = found.url;
+    document.querySelectorAll("#liveSourceRow button").forEach(function (b) {
+      b.classList.toggle("active", b.getAttribute("data-source") === liveSource);
+    });
+    liveLoaded = false;
+    liveChannels = [];
+    loadLive();
+  }
+  async function loadLive() {
+    if (liveLoaded) return;
+    var st = document.getElementById("liveStatus");
+    st.textContent = t("liveLoading");
+    try {
+      if (liveSource === "noniptv") {
+        // NON-IPTV CATEGORY 2026-11-02: no playlist fetch at all.
+        // These are iframe channels only, moved here from the pinned
+        // buttons on top, per owner request. playLive intercepts
+        // Telemundo 47 / 51 by name and opens the official page in
+        // the player iframe.
+        liveChannels = NONIPTV_CHANNELS.slice();
+      } else if (liveSource === "iptv" && typeof IPTV_M3U_URLS !== "undefined") {
+        var results = await Promise.allSettled(IPTV_M3U_URLS.map(function (u) { return fetch(u).then(function (r) { return r.text(); }); }));
+        var seen = {};
+        liveChannels = [];
+        results.forEach(function (r) {
+          if (r.status !== "fulfilled") return;
+          parseM3U(r.value).forEach(function (c) { if (!seen[c.url]) { seen[c.url] = true; liveChannels.push(c); } });
+        });
+      } else {
+        var res = await fetch(LIVE_M3U);
+        var text = await res.text();
+        liveChannels = parseM3U(text);
+      }
+      var groups = {};
+      liveChannels.forEach(function (c) { groups[c.group] = true; });
+      // ALL CATEGORY 2026-11-01: first option is All, so anyone can
+      // find a channel without picking through 50 groups. All is
+      // also the default on load.
+      liveGroups = ["__all__"].concat(Object.keys(groups).sort());
+      var sel = document.getElementById("groupSelect");
+      sel.innerHTML = "";
+      liveGroups.forEach(function (g) {
+        var opt = document.createElement("option");
+        opt.value = g; opt.textContent = (g === "__all__" ? "All / Todos" : g);
+        sel.appendChild(opt);
+      });
+      if (liveGroups.length) sel.value = "__all__";
+      liveLoaded = true;
+      st.textContent = t("livePick");
+      // LISTING FIX 2026-11-01: render FIRST, guide second. Old code
+      // awaited the TVMaze guide before rendering anything, so if
+      // that fetch was slow or hung, no channels showed at all.
+      // Now the list shows immediately, guide lines fill in after.
+      renderChannels();
+      loadLiveGuide().then(function () { renderChannels(); }).catch(function () {});
+    } catch (e) { st.textContent = t("liveFailed"); }
+  }
+  var liveGuide = [], liveGuideLoaded = false;
+  async function loadLiveGuide() {
+    if (liveGuideLoaded || liveSource !== "iptv") return;
+    liveGuideLoaded = true;
+    try {
+      // TVMaze US schedule, no key, CORS *. This only covers major US
+      // broadcast networks, not every IPTV channel — that limit is real,
+      // and channels without a match simply show no guide line.
+      var res = await fetch("https://api.tvmaze.com/schedule?country=US");
+      var data = await res.json();
+      liveGuide = (data || []).map(function (e) { return { network: (e.show && e.show.network && e.show.network.name ? e.show.network.name : "").toLowerCase(), title: e.name || (e.show ? e.show.name : ""), time: e.airtime || "" }; }).filter(function (g) { return g.network && g.title; });
+    } catch (e) { liveGuide = []; }
+  }
+  function guideFor(channelName) {
+    var n = channelName.toLowerCase();
+    for (var i = 0; i < liveGuide.length; i++) {
+      if (n.indexOf(liveGuide[i].network) !== -1) return liveGuide[i].title + (liveGuide[i].time ? " · " + liveGuide[i].time : "");
+    }
+    return "";
+  }
+  function renderChannels() {
+    var filter = (document.getElementById("channelFilter").value || "").toLowerCase();
+    var list = document.getElementById("channelList");
+    list.innerHTML = "";
+    // NON-IPTV NOTE 2026-11-02: "Telemundo is Here" at the bottom of
+    // the Non-IPTV Channels list only, 22px bold, not tiny.
+    var note = document.getElementById("nonIptvNote");
+    if (note) note.classList.toggle("hidden", liveSource !== "noniptv");
+    var pool;
+    if (liveMode === "news") {
+      pool = newsChannels();
+    } else {
+      var group = document.getElementById("groupSelect").value;
+      pool = (group === "__all__") ? liveChannels.slice() : liveChannels.filter(function (c) { return c.group === group; });
+    }
+    // LANGUAGE ORDER 2026-11-02: in Non-IPTV Channels only, the
+    // tapped language goes on top. lang "en" = English first, then
+    // Spanish. lang "es" = Spanish first, then English. Order inside
+    // each section stays the same.
+    if (liveSource === "noniptv") {
+      pool = pool.slice().sort(function (a, b) {
+        var rankA = (lang === "en" ? (a.group === "English" ? 0 : 1) : (a.group === "English" ? 1 : 0));
+        var rankB = (lang === "en" ? (b.group === "English" ? 0 : 1) : (b.group === "English" ? 1 : 0));
+        return rankA - rankB;
+      });
+    }
+    var lastDividerGroup = null;
+    pool
+      .filter(function (c) { return playable(c); })
+      .filter(function (c) { return !filter || c.name.toLowerCase().indexOf(filter) !== -1; })
+      .slice(0, 400)
+      .forEach(function (c) {
+        // NON-IPTV DIVIDERS 2026-11-02: exactly ONE divider per
+        // section, total 2 in All, never one per channel. The divider
+        // only appears when the section changes, so all Spanish
+        // channels share one divider and all English share one.
+        if (liveSource === "noniptv" && c.group !== lastDividerGroup) {
+          lastDividerGroup = c.group;
+          var div = document.createElement("div");
+          div.style.cssText = "width:100%;text-align:center;font-size:18px;font-weight:bold;margin:16px 0 8px;color:#FF2D55;text-shadow:0 0 10px #FF2D55;";
+          div.textContent = (c.group === "English" ? (lang === "es" ? "----------Canales en Inglés----------" : "----------English Channels----------") : (lang === "es" ? "----------Canales Español----------" : "----------Spanish Channels----------"));
+          list.appendChild(div);
+        }
+        var btn = document.createElement("button");
+        btn.className = "channel";
+        var g = (liveSource === "iptv") ? guideFor(c.name) : "";
+        btn.innerHTML = (c.logo ? '<img src="' + escapeHtml(c.logo) + '" alt="" onerror="this.style.display=\'none\'">' : "") + escapeHtml(c.name) + (g ? "<br><small>" + escapeHtml(g) + "</small>" : "");
+        btn.onclick = function () { playLive(c); };
+        list.appendChild(btn);
+      });
+  }
+  // TELEMUNDO 47 OFFICIAL IFRAME 2026-11-01: tapping Telemundo 47 opens
+  // the official page in the existing player iframe, NOT the <video>
+  // hls player. That iframe has NO sandbox attribute (owner policy 2026-11-15) -
+  // same as the movie player - so the official site does not see a
+  // sandboxed frame. If the site refuses framing, the fallback link
+  // under the player opens it in a new tab.
+  var TELEMUNDO47_OFFICIAL = "https://www.telemundo47.com/";
+  var TELEMUNDO51_OFFICIAL = "https://www.telemundo51.com/";
+  // PINNED TELEMUNDO BUTTON 2026-11-01: this does NOT depend on the
+  // mixed playlist load, the group filter, or the 400-slice list, so
+  // Telemundo 47 is always visible in Live TV, even if loadLive
+  // is still loading or a filter hides the list entry. Uses the
+  // existing player iframe (no sandbox — see player policy note).
+  function playTelemundo47() {
+    var v0 = document.getElementById("liveVideo");
+    if (v0) { try { v0.pause(); v0.removeAttribute("src"); v0.load(); } catch (e) {} v0.style.display = "none"; }
+    document.getElementById("nowPlaying").textContent = t("nowPlaying") + "Telemundo 47 (WNJU)";
+    openPlayer(TELEMUNDO47_OFFICIAL, "Telemundo 47 (WNJU)");
+  }
+  function playTelemundo51() {
+    var v0 = document.getElementById("liveVideo");
+    if (v0) { try { v0.pause(); v0.removeAttribute("src"); v0.load(); } catch (e) {} v0.style.display = "none"; }
+    document.getElementById("nowPlaying").textContent = t("nowPlaying") + "Telemundo 51 Miami (WSCV)";
+    openPlayer(TELEMUNDO51_OFFICIAL, "Telemundo 51 Miami (WSCV)");
+  }
+  function playLive(channel) {
+    // NON-IPTV 2026-11-02: every Non-IPTV entry opens its official
+    // page in the player iframe, Telemundo or English.
+    if (liveSource === "noniptv") {
+      var vN = document.getElementById("liveVideo");
+      if (vN) { try { vN.pause(); vN.removeAttribute("src"); vN.load(); } catch (e) {} vN.style.display = "none"; }
+      document.getElementById("nowPlaying").textContent = t("nowPlaying") + channel.name;
+      openPlayer(channel.url, channel.name);
+      return;
+    }
+    if (channel.name && (channel.name.indexOf("Telemundo 47") !== -1 || channel.name.indexOf("Telemundo 51") !== -1)) {
+      var v0 = document.getElementById("liveVideo");
+      if (v0) { try { v0.pause(); v0.removeAttribute("src"); v0.load(); } catch (e) {} v0.style.display = "none"; }
+      document.getElementById("nowPlaying").textContent = t("nowPlaying") + channel.name;
+      openPlayer(channel.name.indexOf("Telemundo 51") !== -1 ? TELEMUNDO51_OFFICIAL : TELEMUNDO47_OFFICIAL, channel.name);
+      return;
+    }
+    var video = document.getElementById("liveVideo");
+    video.style.display = "block";
+    document.getElementById("nowPlaying").textContent = t("nowPlaying") + channel.name;
+    document.getElementById("liveStatus").textContent = "";
+    if (liveHls) { try { liveHls.destroy(); } catch (e) {} liveHls = null; }
+    if (liveDash) { try { liveDash.reset(); } catch (e) {} liveDash = null; }
+    // Clear any stale native source before attaching a new player,
+    // otherwise Chrome can keep playing / failing on the old URL.
+    try { video.pause(); video.removeAttribute("src"); video.load(); } catch (e) {}
+    // Say it out loud when a channel fails, instead of sitting silent.
+    // (Free lists always carry dead, geo-blocked, and header-locked
+    // channels; browsers can't set the Referer/User-Agent some need.)
+    video.onerror = function () { document.getElementById("liveStatus").textContent = t("channelFailed"); };
+    try {
+      if (channel.url.indexOf(".mpd") !== -1 && window.dashjs) {
+        liveDash = window.dashjs.MediaPlayer().create();
+        liveDash.initialize(video, channel.url, true);
+      } else if (window.Hls && window.Hls.isSupported()) {
+        // PLAYER FIX 2026-11-01: almost all news channels failed, and
+        // it WAS the player. Old code only used hls.js when the URL
+        // literally contained ".m3u8". Most live news HLS streams do
+        // NOT end in .m3u8 - they are token / path URLs with no
+        // extension, or .m3u8 behind a redirect - so they fell through
+        // to the native <video> tag, which CANNOT play HLS in Chrome
+        // at all, click did literally nothing / silent fail. Fix:
+        // try hls.js FIRST for every live channel, recover once on
+        // fatal media/network errors, then fall back to native video
+        // as a last resort, instead of going native first.
+        liveHls = new window.Hls({ enableWorker: true, lowLatencyMode: false, maxBufferLength: 30 });
+        var hlsTriedNative = false;
+        liveHls.on(window.Hls.Events.ERROR, function (e, data) {
+          if (!data || !data.fatal) return;
+          if (data.type === window.Hls.ErrorTypes.NETWORK_ERROR) {
+            try { liveHls.startLoad(); return; } catch (err) {}
+          }
+          if (data.type === window.Hls.ErrorTypes.MEDIA_ERROR) {
+            try { liveHls.recoverMediaError(); return; } catch (err) {}
+          }
+          if (!hlsTriedNative) {
+            hlsTriedNative = true;
+            try { liveHls.destroy(); } catch (err) {}
+            liveHls = null;
+            video.src = channel.url;
+            video.play().catch(function () { document.getElementById("liveStatus").textContent = t("channelFailed"); });
+          } else {
+            document.getElementById("liveStatus").textContent = t("channelFailed");
+          }
+        });
+        liveHls.loadSource(channel.url);
+        liveHls.attachMedia(video);
+        video.play().catch(function () {});
+      } else {
+        video.src = channel.url;
+        video.play().catch(function () {});
+      }
+    } catch (e) {
+      document.getElementById("liveStatus").textContent = t("channelFailed");
+    }
+  }
+
+  // ===== VOD (Pluto TV on-demand, own tab) =====
+  // Same OwnerPlugins repo Pluto live used to use, RAW file only (never
+  // the blob page). VOD entries are movies, not channels: EXTINF name +
+  // group-title genre on one line, .m3u8 URL on the next, so parseM3U
+  // already handles them. NOTE 2026-10-30: this repo went stale Oct 26,
+  // so its VOD tokens are expired and VOD plays fail until it updates
+  // again — no fresh-token VOD proxy was found yet, unlike live, which
+  // now uses the jmp2.uk proxy URLs in the BuddyChewChew files.
+  var VOD_URL = "https://raw.githubusercontent.com/OwnerPlugins/pluto-tv-m3u/main/pluto-vod-US.m3u";
+  var vodLoaded = false, vodItems = [], vodGroups = [], vodHls = null;
+  async function loadVod() {
+    if (vodLoaded) return;
+    var st = document.getElementById("vodStatus");
+    st.textContent = t("vodLoading");
+    try {
+      var res = await fetch(VOD_URL);
+      var text = await res.text();
+      vodItems = parseM3U(text);
+      var groups = {};
+      vodItems.forEach(function (c) { groups[c.group] = true; });
+      vodGroups = Object.keys(groups).sort();
+      var sel = document.getElementById("vodGroupSelect");
+      sel.innerHTML = "";
+      vodGroups.forEach(function (g) {
+        var opt = document.createElement("option");
+        opt.value = g; opt.textContent = g;
+        sel.appendChild(opt);
+      });
+      if (vodGroups.length) sel.value = vodGroups[0];
+      vodLoaded = true;
+      st.textContent = t("vodPick");
+      renderVod();
+    } catch (e) { st.textContent = t("vodFailed"); }
+  }
+  function renderVod() {
+    var filter = (document.getElementById("vodFilter").value || "").toLowerCase();
+    var list = document.getElementById("vodList");
+    list.innerHTML = "";
+    var pool;
+    if (filter) {
+      // Searching a movie searches the whole VOD catalog, not just the
+      // selected genre, so a title is findable without guessing its group.
+      pool = vodItems.filter(function (c) { return c.name.toLowerCase().indexOf(filter) !== -1; });
+    } else {
+      var group = document.getElementById("vodGroupSelect").value;
+      pool = vodItems.filter(function (c) { return c.group === group; });
+    }
+    pool
+      .filter(function (c) { return playable(c); })
+      .slice(0, 400)
+      .forEach(function (c) {
+        var btn = document.createElement("button");
+        btn.className = "channel";
+        btn.innerHTML = (c.logo ? '<img src="' + escapeHtml(c.logo) + '" alt="" onerror="this.style.display=\'none\'">' : "") + escapeHtml(c.name);
+        btn.onclick = function () { playVod(c); };
+        list.appendChild(btn);
+      });
+  }
+  function playVod(item) {
+    var video = document.getElementById("vodVideo");
+    video.style.display = "block";
+    document.getElementById("vodNowPlaying").textContent = t("nowPlaying") + item.name;
+    document.getElementById("vodStatus").textContent = "";
+    if (vodHls) { try { vodHls.destroy(); } catch (e) {} vodHls = null; }
+    video.onerror = function () { document.getElementById("vodStatus").textContent = t("channelFailed"); };
+    try {
+      if (item.url.indexOf(".m3u8") !== -1 && window.Hls && window.Hls.isSupported()) {
+        vodHls = new window.Hls();
+        vodHls.on(window.Hls.Events.ERROR, function (e, data) {
+          if (data && data.fatal) document.getElementById("vodStatus").textContent = t("channelFailed");
+        });
+        vodHls.loadSource(item.url);
+        vodHls.attachMedia(video);
+        video.play().catch(function () {});
+      } else {
+        video.src = item.url;
+        video.play().catch(function () {});
+      }
+    } catch (e) {
+      document.getElementById("vodStatus").textContent = t("channelFailed");
+    }
+  }
+
+  // ===== CONTINUE WATCHING (saved in this browser only) =====
+  function loadRecent() {
+    try { return JSON.parse(localStorage.getItem("zaquitvweb_recent") || "[]"); } catch (e) { return []; }
+  }
+  function renderRecent() {
+    var row = document.getElementById("recentRow");
+    var btns = document.getElementById("recentBtns");
+    var list = loadRecent();
+    btns.innerHTML = "";
+    if (!list.length) { row.classList.add("hidden"); return; }
+    row.classList.remove("hidden");
+    list.forEach(function (r) {
+      var btn = document.createElement("button");
+      btn.type = "button";
+      btn.textContent = r.title;
+      btn.onclick = function () { openPlayer(r.url, r.title); };
+      btns.appendChild(btn);
+    });
+  }
+  function saveRecent(url, title) {
+    var list = loadRecent().filter(function (r) { return r.url !== url; });
+    list.unshift({ title: title || url, url: url });
+    try { localStorage.setItem("zaquitvweb_recent", JSON.stringify(list.slice(0, 8))); } catch (e) {}
+  }
+  function clearRecent() {
+    try { localStorage.removeItem("zaquitvweb_recent"); } catch (e) {}
+    renderRecent();
+  }
+
+  // ===== SEARCH CLEAR (search-bar upgrade, user's file as base) =====
+  function clearShowSearch() {
+    document.getElementById("showQ").value = "";
+    lastShowQuery = "";
+    loadTrendingShows();
+  }
+  function clearMovieSearch() {
+    document.getElementById("movieQ").value = "";
+    lastMovieQuery = "";
+    loadTrendingMovies();
+  }
+
+  // ===== PLAYER (iframe, NO sandbox — final owner policy 2026-11-15) =====
+  // The redirect-lockdown experiment (sandbox on the player iframe) is
+  // OVER: the embed providers detect any sandbox and refuse playback with
+  // "Please Disable Sandbox" — VidFast with every token set tried, and
+  // every other source except MoviesNexus under the lockdown. Owner's
+  // final call: no sandbox anywhere; the Ad Shield below guards all
+  // sources (it eats the first tap, where the popunder lives). Ads inside
+  // a cross-origin embed cannot be reached by this page's code at all —
+  // ZaquiBlock (the <head> guard, fed by the server DB blocklist) patrols
+  // everything outside the player.
+  var playerOpen = false;
+  var playerSources = [], playerSourceIdx = 0;
+  // ===== AD SHIELD (click trap over the player; 2.0 re-arms, see below) =====
+  // Embed players monetize the FIRST click inside the player: it fires a
+  // popup/popunder and the video does not start. The shield is a transparent
+  // layer over the iframe that EATS that first tap (the iframe never sees
+  // it, so the popup script never fires), flashes a note, then removes
+  // itself. The second tap reaches the real Play button. Re-arms on every
+  // new video/source via armShield() next to each playerFrame.src set.
+  // THE ad layer since the 2026-11-15 sandbox experiment ended.
+  function armShield() {
+    var s = document.getElementById("adShield");
+    if (!s) return;
+    var chip = document.getElementById("adShieldChip");
+    if (chip) { chip.textContent = t("shieldHint"); chip.style.color = "#00E5FF"; chip.style.borderColor = "#00E5FF"; }
+    s.style.display = "block";
+  }
+  function trapAdClick(ev) {
+    if (ev) { ev.preventDefault(); ev.stopPropagation(); }
+    if (window.ZaquiBlock) ZaquiBlock.note();
+    var s = document.getElementById("adShield");
+    var chip = document.getElementById("adShieldChip");
+    if (chip) { chip.textContent = t("shieldBlocked"); chip.style.color = "#FF2D55"; chip.style.borderColor = "#FF2D55"; }
+    setTimeout(function () { if (s) s.style.display = "none"; }, 900);
+  }
+  // ===== AD SHIELD 2.0 — RE-ARMING (2026-11-15 night, owner's order) =====
+  // Shield 1.0 only ate the FIRST tap per video. Players that fire a
+  // popunder on LATER clicks (pause, seek, fullscreen) got through.
+  // 2.0 re-arms the shield after every interaction with the player:
+  // when a click lands inside the cross-origin iframe, this page cannot
+  // see the click — but focus moves to the iframe, which fires a window
+  // blur with the iframe as activeElement. That is the tell. One second
+  // later the shield is back up, so the NEXT tap gets eaten too. Same
+  // when the user returns to this tab after a popup dragged them away
+  // (visibilitychange). Net effect: popunder-per-click players keep
+  // hitting the shield forever; the user just double-taps controls.
+  // Zero extra work for users — no extensions, no lists, it's the site.
+  window.addEventListener("blur", function () {
+    if (!playerOpen) return;
+    if (document.activeElement === document.getElementById("playerFrame")) {
+      setTimeout(function () { if (playerOpen) armShield(); }, 1000);
+    }
+  });
+  document.addEventListener("visibilitychange", function () {
+    if (!document.hidden && playerOpen) armShield();
+  });
+  function renderSourceRow() {
+    var row = document.getElementById("sourceRow");
+    var btns = document.getElementById("sourceBtns");
+    btns.innerHTML = "";
+    if (!playerSources || playerSources.length < 2) { row.classList.add("hidden"); return; }
+    row.classList.remove("hidden");
+    playerSources.forEach(function (s, i) {
+      var btn = document.createElement("button");
+      btn.className = "season" + (i === playerSourceIdx ? " active" : "");
+      btn.textContent = s.name || s.source || s.label || ("Source " + (i + 1));
+      btn.onclick = function () { playSource(i); };
+      btns.appendChild(btn);
+    });
+  }
+  // SANDBOX POLICY — FINAL (owner's call, 2026-11-15 night): NO sandbox
+  // anywhere. The lockdown experiment ended because the embed providers
+  // themselves veto it: VidFast refused ANY sandbox attribute, and every
+  // other source except MoviesNexus walled playback with "Please Disable
+  // Sandbox" (Nexus alone tolerated the cage). applySandboxFor() now just
+  // guarantees the attribute is ABSENT before any source loads. The Ad
+  // Shield is the ad guard for all sources.
+  function applySandboxFor(url) {
+    var f = document.getElementById("playerFrame");
+    if (f) { f.removeAttribute("sandbox"); }
+  }
+  function playSource(i) {
+    if (!playerSources[i]) return;
+    playerSourceIdx = i;
+    var url = playerSources[i].url;
+    applySandboxFor(url);
+    document.getElementById("playerFrame").src = url; armShield();
+    document.getElementById("playerFallback").href = url;
+    renderSourceRow();
+  }
+  function openPlayer(url, title, sources) {
+    document.getElementById("playerTitle").textContent = title || "";
+    document.getElementById("playerFallback").href = url;
+    document.querySelector(".tabrow").classList.add("hidden");
+    document.getElementById("recentRow").classList.add("hidden");
+    document.getElementById("showsPanel").classList.add("hidden");
+    document.getElementById("moviesPanel").classList.add("hidden");
+    document.getElementById("livePanel").classList.add("hidden");
+    document.getElementById("favsPanel").classList.add("hidden");
+    document.getElementById("playerView").classList.remove("hidden");
+    playerSources = (sources || []).filter(function (s) { return s && s.url; });
+    playerSourceIdx = 0;
+    renderSourceRow();
+    applySandboxFor(url);
+    document.getElementById("playerFrame").src = url; armShield();
+    saveRecent(url, title);
+    playerOpen = true;
+    try { history.pushState({ player: 1 }, ""); } catch (e) {}
+  }
+  function closePlayerUI() {
+    playerOpen = false;
+    document.getElementById("playerFrame").src = "";
+    document.getElementById("playerView").classList.add("hidden");
+    document.querySelector(".tabrow").classList.remove("hidden");
+    document.getElementById("showsPanel").classList.toggle("hidden", currentTab !== "shows");
+    document.getElementById("moviesPanel").classList.toggle("hidden", currentTab !== "movies");
+    document.getElementById("livePanel").classList.toggle("hidden", currentTab !== "live");
+    document.getElementById("favsPanel").classList.toggle("hidden", currentTab !== "favs");
+    renderRecent();
+  }
+  function closePlayer() {
+    if (!playerOpen) return;
+    closePlayerUI();
+    try { history.back(); } catch (e) {}
+  }
+  window.addEventListener("popstate", function () {
+    if (playerOpen) closePlayerUI();
+  });
+  window.addEventListener("keydown", function (e) {
+    if (e.key === "Escape" && playerOpen) closePlayer();
+  });
+
+  // ===== BOOT =====
+  applyLang();
+  renderShowCats(); renderMovieCats();
+  (async function boot() {
+    var tk = token();
+    if (!tk) { showLogin(); return; }
+    try {
+      var me = await api("/api/me");
+      showApp(me.username);
+      showTab("shows");
+    } catch (e) {
+      showLogin();
+    }
+  })();
+</script>
+
+<div class="copyright">Copyright © 2026 by ZSATC, ZSATC Cloud Security, ZaquiTV</div>
+<script>
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', function () {
+    navigator.serviceWorker.register('sw.js').catch(function () {});
+  });
+}
+</script>
+</body>
+</html>

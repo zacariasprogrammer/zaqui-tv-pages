@@ -1,0 +1,52 @@
+-- ZaquiTV MySQL setup for InfinityFree
+-- Create a database for ZaquiTV (e.g. if0_42152174_zaquitv), then in phpMyAdmin
+-- select it > Import > choose this file. Do NOT upload this file to htdocs.
+CREATE TABLE IF NOT EXISTS users (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  username VARCHAR(32) NOT NULL UNIQUE,
+  password_hash VARCHAR(255) NOT NULL,
+  full_name VARCHAR(100) NOT NULL DEFAULT '',
+  phone VARCHAR(30) NOT NULL DEFAULT '',
+  is_admin TINYINT(1) NOT NULL DEFAULT 0,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS sessions (
+  token VARCHAR(64) NOT NULL PRIMARY KEY,
+  user_id INT NOT NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS movies (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  title VARCHAR(255) NOT NULL,
+  video_url TEXT NOT NULL,
+  poster_url VARCHAR(500) NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS sources (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  movie_id INT NOT NULL,
+  name VARCHAR(100) NOT NULL,
+  url TEXT NOT NULL,
+  position INT NOT NULL DEFAULT 0,
+  FOREIGN KEY (movie_id) REFERENCES movies(id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS favorites (
+  user_id INT NOT NULL,
+  kind VARCHAR(10) NOT NULL,
+  tmdb_id INT NOT NULL,
+  title VARCHAR(255) NOT NULL DEFAULT '',
+  poster_url VARCHAR(500) NOT NULL DEFAULT '',
+  overview TEXT NOT NULL DEFAULT '',
+  release_date VARCHAR(20) NOT NULL DEFAULT '',
+  PRIMARY KEY (user_id, kind, tmdb_id),
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS account_requests (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  username VARCHAR(32) NOT NULL UNIQUE,
+  password_hash VARCHAR(255) NOT NULL,
+  full_name VARCHAR(100) NOT NULL DEFAULT '',
+  phone VARCHAR(30) NOT NULL DEFAULT '',
+  note VARCHAR(500) NOT NULL DEFAULT '',
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);

@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ZaquiBlock Admin — ZaquiTV</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #050508; color: #E8F6FF; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; padding: 18px 14px 40px; }
+  .wrap { max-width: 640px; margin: 0 auto; }
+  h1 { font-size: 24px; margin: 4px 0 2px; color: #00E5FF; text-shadow: 0 0 14px rgba(0,229,255,.55); }
+  .sub { color: #9fb7c9; font-size: 13px; margin-bottom: 18px; }
+  .card { background: #0B0B14; border: 1px solid #1d2b3a; border-radius: 14px; padding: 14px; margin-bottom: 14px; }
+  .card h2 { font-size: 15px; margin: 0 0 10px; color: #FF2D55; text-transform: uppercase; letter-spacing: .06em; }
+  label { display: block; font-size: 12px; color: #9fb7c9; margin: 8px 0 4px; }
+  input[type=text], input[type=password] { width: 100%; padding: 12px; border-radius: 10px; border: 1px solid #2a3f55; background: #050508; color: #E8F6FF; font-size: 16px; }
+  input:focus { outline: none; border-color: #00E5FF; box-shadow: 0 0 0 2px rgba(0,229,255,.25); }
+  button { cursor: pointer; border: none; border-radius: 10px; font-size: 15px; font-weight: 700; padding: 12px 16px; }
+  .btn-add { width: 100%; background: #00E5FF; color: #04222b; margin-top: 12px; box-shadow: 0 0 16px rgba(0,229,255,.35); }
+  .btn-small { background: #16222f; color: #E8F6FF; padding: 8px 12px; font-size: 13px; }
+  .btn-del { background: transparent; color: #FF2D55; border: 1px solid #FF2D55; padding: 5px 10px; font-size: 13px; border-radius: 8px; }
+  #preview { min-height: 20px; font-size: 14px; color: #00E5FF; margin-top: 10px; }
+  #msg { min-height: 20px; font-size: 14px; margin-top: 10px; }
+  .ok { color: #39FF88; } .bad { color: #FF2D55; }
+  .row { display: flex; align-items: center; gap: 8px; padding: 8px 0; border-bottom: 1px solid #16222f; }
+  .row:last-child { border-bottom: none; }
+  .host { font-weight: 700; font-size: 15px; word-break: break-all; }
+  .note { color: #9fb7c9; font-size: 12px; }
+  .lock { color: #FFD60A; font-size: 12px; white-space: nowrap; }
+  .grow { flex: 1; min-width: 0; }
+  .count { font-size: 28px; font-weight: 800; color: #00E5FF; }
+  .rule { color: #9fb7c9; font-size: 12px; text-align: center; margin-top: 6px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>🛡️ ZaquiBlock Admin</h1>
+  <div class="sub">ZaquiTV's blocklist, run by the owner. Add a domain here and it is blocked for EVERY visitor — the site, the server proxy, everywhere. No code uploads, no favors.</div>
+
+  <div class="card">
+    <h2>Admin token</h2>
+    <label for="token">Your ZaquiTV admin token (saved on this device only)</label>
+    <input type="password" id="token" placeholder="paste admin token" autocomplete="off">
+    <div style="margin-top:10px; display:flex; gap:8px;">
+      <button class="btn-small" onclick="saveToken()">Save token</button>
+      <button class="btn-small" onclick="loadList()">Load the list</button>
+    </div>
+    <div id="tokenMsg" class="note"></div>
+  </div>
+
+  <div class="card">
+    <h2>Block a domain</h2>
+    <label for="domain">Paste the whole nasty URL, or just type the host — ZaquiBlock blocks exactly that host, subdomains included</label>
+    <input type="text" id="domain" placeholder="https://zy.badsite.qpon/whatever..." autocomplete="off" autocapitalize="off" spellcheck="false" oninput="showPreview()">
+    <div id="preview"></div>
+    <label for="note">Note (optional — where you caught it)</label>
+    <input type="text" id="note" placeholder="caught on VidFast, 2026-11-16" autocomplete="off">
+    <button class="btn-add" onclick="addDomain()">🛡️ BLOCK IT</button>
+    <div id="msg"></div>
+  </div>
+
+  <div class="card">
+    <h2>The list</h2>
+    <div><span class="count" id="total">–</span> <span class="note">domains blocked right now (database + built-ins)</span></div>
+    <div id="list" style="margin-top:8px;"><div class="note">Save your token, then tap “Load the list”.</div></div>
+  </div>
+
+  <div class="rule">⚖️ Blocking a host blocks everything UNDER it — block bs.hello.cfd and x.bs.hello.cfd dies too. The parent stays up unless you block the parent itself.</div>
+</div>
+
+<script>
+var API = ''; // same-origin — backend lives at this same address. Pages copy: set this to 'https://<your-slug>.ethiodeploy.app'.
+function token() { return document.getElementById('token').value.trim(); }
+function saveToken() {
+  try { localStorage.setItem('zb_admin_token', token()); } catch (e) {}
+  document.getElementById('tokenMsg').textContent = 'Token saved on this device.';
+  loadList();
+}
+try { document.getElementById('token').value = localStorage.getItem('zb_admin_token') || ''; } catch (e) {}
+
+function hostnameOf(raw) {
+  var s = String(raw || '').trim().toLowerCase();
+  if (!s) return '';
+  s = s.replace(/^https?:\/\//, '');
+  s = s.split('/')[0].split('?')[0].split(':')[0];
+  return s.replace(/^www\./, '');
+}
+function reduced() { return hostnameOf(document.getElementById('domain').value); }
+function showPreview() {
+  var h = reduced(), el = document.getElementById('preview');
+  if (!h) { el.textContent = ''; return; }
+  el.textContent = 'Will block: ' + h + ' — that exact host, plus everything under it 💀';
+}
+function setMsg(html, ok) { var m = document.getElementById('msg'); m.innerHTML = html; m.className = ok ? 'ok' : 'bad'; }
+function api(path, opts) {
+  opts = opts || {};
+  opts.headers = { 'Content-Type': 'application/json', 'x-admin-token': token() };
+  return fetch(API + path, opts).then(function (r) {
+    return r.json().then(function (d) { if (!r.ok) throw new Error(d.error || ('HTTP ' + r.status)); return d; });
+  });
+}
+function addDomain() {
+  var host = reduced();
+  if (!host || host.indexOf('.') < 0) { setMsg('That does not look like a domain yet.', false); return; }
+  if (!token()) { setMsg('Save your admin token first.', false); return; }
+  setMsg('Blocking…', true);
+  api('/api/admin/blocklist', { method: 'POST', body: JSON.stringify({ host: host, note: document.getElementById('note').value.trim() }) })
+    .then(function (d) {
+      setMsg('🛡️ BLOCKED: ' + d.host + ' — now ' + d.totalBlocked + ' domains on the list. Live for every visitor, right now.', true);
+      document.getElementById('domain').value = ''; document.getElementById('note').value = ''; showPreview();
+      loadList();
+    })
+    .catch(function (e) { setMsg('Failed: ' + e.message, false); });
+}
+function delDomain(host) {
+  if (!confirm('Unblock ' + host + '?')) return;
+  api('/api/admin/blocklist/delete', { method: 'POST', body: JSON.stringify({ host: host }) })
+    .then(function () { loadList(); })
+    .catch(function (e) { alert('Failed: ' + e.message); });
+}
+function loadList() {
+  if (!token()) { document.getElementById('list').innerHTML = '<div class="note">Save your admin token first.</div>'; return; }
+  api('/api/admin/blocklist')
+    .then(function (d) {
+      document.getElementById('total').textContent = d.totalBlocked;
+      var html = '';
+      (d.rows || []).forEach(function (r) {
+        html += '<div class="row"><div class="grow"><div class="host">' + esc(r.host) + '</div>' +
+          (r.note ? '<div class="note">' + esc(r.note) + '</div>' : '') + '</div>' +
+          (r.builtin ? '<span class="lock">🔒 built-in</span>' : '<button class="btn-del" onclick="delDomain(\'' + esc(r.host) + '\')">✕ remove</button>') +
+          '</div>';
+      });
+      document.getElementById('list').innerHTML = html || '<div class="note">List is empty.</div>';
+    })
+    .catch(function (e) { document.getElementById('list').innerHTML = '<div class="bad">Could not load: ' + esc(e.message) + '</div>'; });
+}
+function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+if (token()) loadList();
+</script>
+</body>
+</html>

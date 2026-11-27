@@ -1,0 +1,386 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ZaquiTV Admin — Requests & Users</title>
+<!--
+  ZaquiTV admin page. This is WHERE YOU SEE THE REQUESTS.
+  SERVING: the server sends this file at GET /admin — so with the local
+  server, just open https://anonymoushackingvan.tail761ca1.ts.net/admin
+  in a browser (server + Tailscale Funnel must be running).
+  No separate hosting needed. (If you host this page elsewhere instead, set
+  API_BASE below to the server URL.)
+
+  SECURITY: this page itself is just HTML. The DATA stays protected — every
+  request to the server needs your ADMIN_TOKEN, which you paste below and
+  which lives only in this browser's session storage (same pattern as the
+  Messenger admin panel). It is never baked into the page.
+-->
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: #050508;
+    color: #e8f6ff;
+    font-family: "Segoe UI", Arial, Helvetica, sans-serif;
+    padding: 24px;
+  }
+  .wrap { max-width: 860px; margin: 0 auto; }
+  h1 {
+    font-size: 38px;
+    letter-spacing: 2px;
+    text-align: center;
+    text-shadow: 2px 0 #ff2d55, -2px 0 #00e5ff;
+    margin-bottom: 24px;
+  }
+  h1 span { color: #00e5ff; }
+  .card {
+    background: #101018;
+    border: 1px solid #00e5ff;
+    border-radius: 16px;
+    padding: 24px;
+    margin-bottom: 20px;
+    box-shadow: 0 0 24px rgba(0, 229, 255, 0.15);
+  }
+  h2 { font-size: 22px; margin-bottom: 16px; }
+  h2 span { color: #00e5ff; font-size: 16px; }
+  label {
+    display: block;
+    font-size: 13px;
+    letter-spacing: 1px;
+    text-transform: uppercase;
+    color: #00e5ff;
+    margin-bottom: 6px;
+  }
+  input {
+    width: 100%;
+    background: #050508;
+    border: 1px solid #2a3a4d;
+    border-radius: 10px;
+    color: #e8f6ff;
+    font-size: 16px;
+    padding: 12px 14px;
+    outline: none;
+  }
+  input:focus { border-color: #00e5ff; }
+  button {
+    padding: 10px 18px;
+    font-size: 15px;
+    font-weight: bold;
+    border: none;
+    border-radius: 10px;
+    cursor: pointer;
+    margin-right: 8px;
+  }
+  button.primary { background: #00e5ff; color: #050508; margin-top: 14px; }
+  button.approve { background: #00e5ff; color: #050508; }
+  button.reject, button.delete { background: #ff2d55; color: #fff; }
+  button:disabled { opacity: 0.5; cursor: not-allowed; }
+  .row {
+    border: 1px solid #2a3a4d;
+    border-radius: 12px;
+    padding: 16px;
+    margin-bottom: 12px;
+  }
+  .row .who { font-size: 18px; font-weight: bold; }
+  .row .meta { color: #9fb3c8; font-size: 14px; margin-top: 6px; line-height: 1.6; }
+  .row .actions { margin-top: 12px; }
+  .empty { color: #7d8fa3; }
+  #status {
+    margin-top: 14px;
+    padding: 12px 14px;
+    border-radius: 10px;
+    font-size: 15px;
+    display: none;
+  }
+  #status.ok { display: block; background: rgba(0, 229, 255, 0.12); border: 1px solid #00e5ff; }
+  #status.err { display: block; background: rgba(255, 45, 85, 0.12); border: 1px solid #ff2d55; }
+  .fine { margin-top: 12px; font-size: 12.5px; color: #7d8fa3; line-height: 1.6; }
+  .badge {
+    display: inline-block;
+    background: #ff2d55;
+    color: #fff;
+    font-size: 12px;
+    padding: 2px 8px;
+    border-radius: 20px;
+    margin-left: 8px;
+    vertical-align: middle;
+  }
+  #notifBanner {
+    display: none;
+    background: rgba(255, 45, 85, 0.15);
+    border: 1px solid #ff2d55;
+    border-radius: 10px;
+    padding: 12px 14px;
+    margin-bottom: 16px;
+    font-weight: bold;
+  }
+  #notifBanner.show { display: block; }
+  .pollStatus { color: #7d8fa3; font-size: 13px; margin-top: 10px; }
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>ZAQUI<span>TV</span> ADMIN</h1>
+
+    <div class="card">
+      <label for="token">Admin token</label>
+      <input id="token" type="password" placeholder="ADMIN_TOKEN from your local server env vars">
+      <button class="primary" id="saveToken">Use token &amp; load</button>
+      <div id="status"></div>
+      <p class="fine">The token stays in this browser's session only. Close the tab and it's gone — paste it again next time. Never share it, never put it in the page.</p>
+    </div>
+
+    <div class="card">
+      <h2>Notifications — new requests</h2>
+      <div id="notifBanner"></div>
+      <button class="primary" id="enableNotif" style="margin-top:0">Enable notifications</button>
+      <button id="refreshNow">Check now (optional — auto-check already runs)</button>
+      <label style="display:inline-block;margin-left:12px;text-transform:none;letter-spacing:0"><input type="checkbox" id="soundOn" checked style="width:auto"> Sound on</label>
+      <p class="pollStatus" id="pollStatus">Not checking yet — load with your token first.</p>
+      <p class="fine">While this tab stays open, it checks for new pending requests every 10 seconds. When a new one shows up, you get a browser notification + a sound + a banner here, even if this tab is in the background. This only works while the tab is open and the server + funnel are running — it can't notify you if the laptop is off or the tab is closed. Notifications never include phone numbers, only username + name.</p>
+    </div>
+
+    <div class="card">
+      <h2>Pending requests <span id="reqCount"></span></h2>
+      <div id="requests"><p class="empty">Paste your admin token above first.</p></div>
+    </div>
+
+    <div class="card">
+      <h2>Users</h2>
+      <div id="users"><p class="empty">Paste your admin token above first.</p></div>
+    </div>
+  </div>
+
+<script>
+  // Served by the server itself at /admin, so same-origin works out of the box.
+  // If you host this page elsewhere, paste the server URL here instead of "".
+  const API_BASE = "";
+
+  const tokenInput = document.getElementById("token");
+  const statusBox = document.getElementById("status");
+  const requestsBox = document.getElementById("requests");
+  const usersBox = document.getElementById("users");
+  const reqCount = document.getElementById("reqCount");
+  const notifBanner = document.getElementById("notifBanner");
+  const pollStatus = document.getElementById("pollStatus");
+  let seenRequestIds = null; // null = baseline not set yet
+  let pollTimer = null;
+  let notifCount = 0;
+
+  function beep() {
+    if (!document.getElementById("soundOn").checked) return;
+    try {
+      const ctx = new (window.AudioContext || window.webkitAudioContext)();
+      [0, 0.25].forEach((delay) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.connect(gain); gain.connect(ctx.destination);
+        osc.frequency.value = 880;
+        const t = ctx.currentTime + delay;
+        gain.gain.setValueAtTime(0.2, t);
+        gain.gain.exponentialRampToValueAtTime(0.001, t + 0.2);
+        osc.start(t); osc.stop(t + 0.2);
+      });
+    } catch (e) { /* sound is best-effort */ }
+  }
+
+  function notifyNewRequest(r) {
+    notifCount++;
+    document.title = "(" + notifCount + ") ZaquiTV Admin — Requests & Users";
+    notifBanner.textContent = "NEW REQUEST: " + r.username + (r.full_name ? " (" + r.full_name + ")" : "") + " — check the list below.";
+    notifBanner.className = "show";
+    beep();
+    if (window.Notification && Notification.permission === "granted") {
+      try {
+        new Notification("ZaquiTV: new account request", {
+          body: r.username + (r.full_name ? " (" + r.full_name + ")" : ""),
+          tag: "zaquitv-request-" + r.id
+        });
+      } catch (e) { /* notification is best-effort */ }
+    }
+  }
+
+  function setPollStatus(msg) {
+    if (pollStatus) pollStatus.textContent = msg;
+  }
+
+  function show(msg, kind) {
+    statusBox.textContent = msg;
+    statusBox.className = kind;
+  }
+
+  function token() {
+    return sessionStorage.getItem("zaquitv_admin_token") || "";
+  }
+
+  async function api(path, method, body) {
+    const res = await fetch(API_BASE + path, {
+      method: method || "GET",
+      headers: {
+        "Content-Type": "application/json",
+        "x-admin-token": token()
+      },
+      body: body ? JSON.stringify(body) : undefined
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || ("Request failed: " + res.status));
+    return data;
+  }
+
+  // Build rows with textContent only, so a weird username/note can never
+  // inject HTML into your admin page.
+  function field(label, value) {
+    const div = document.createElement("div");
+    div.textContent = label + ": " + (value || "—");
+    return div;
+  }
+
+  function renderRequests(rows) {
+    requestsBox.innerHTML = "";
+    reqCount.textContent = rows.length ? "(" + rows.length + ")" : "";
+    if (!rows.length) {
+      const p = document.createElement("p");
+      p.className = "empty";
+      p.textContent = "No pending requests right now.";
+      requestsBox.appendChild(p);
+      return;
+    }
+    rows.forEach((r) => {
+      const row = document.createElement("div");
+      row.className = "row";
+      const who = document.createElement("div");
+      who.className = "who";
+      who.textContent = r.username;
+      row.appendChild(who);
+      const meta = document.createElement("div");
+      meta.className = "meta";
+      meta.appendChild(field("Name", r.full_name));
+      meta.appendChild(field("Phone", r.phone));
+      meta.appendChild(field("Note", r.note));
+      meta.appendChild(field("Requested", r.created_at));
+      row.appendChild(meta);
+      const actions = document.createElement("div");
+      actions.className = "actions";
+      const ok = document.createElement("button");
+      ok.className = "approve";
+      ok.textContent = "Approve";
+      ok.onclick = async () => {
+        try { await api("/api/admin/requests/" + r.id + "/approve", "POST"); show("Approved " + r.username + " — they can now sign in on the app.", "ok"); loadAll(); }
+        catch (e) { show(e.message, "err"); }
+      };
+      const no = document.createElement("button");
+      no.className = "reject";
+      no.textContent = "Reject";
+      no.onclick = async () => {
+        if (!confirm("Reject the request from " + r.username + "?")) return;
+        try { await api("/api/admin/requests/" + r.id + "/reject", "POST"); show("Rejected " + r.username + ".", "ok"); loadAll(); }
+        catch (e) { show(e.message, "err"); }
+      };
+      actions.appendChild(ok);
+      actions.appendChild(no);
+      row.appendChild(actions);
+      requestsBox.appendChild(row);
+    });
+  }
+
+  function renderUsers(rows) {
+    usersBox.innerHTML = "";
+    if (!rows.length) {
+      const p = document.createElement("p");
+      p.className = "empty";
+      p.textContent = "No users yet.";
+      usersBox.appendChild(p);
+      return;
+    }
+    rows.forEach((u) => {
+      const row = document.createElement("div");
+      row.className = "row";
+      const who = document.createElement("div");
+      who.className = "who";
+      who.textContent = u.username;
+      if (u.isAdmin) {
+        const badge = document.createElement("span");
+        badge.className = "badge";
+        badge.textContent = "ADMIN";
+        who.appendChild(badge);
+      }
+      row.appendChild(who);
+      const meta = document.createElement("div");
+      meta.className = "meta";
+      meta.appendChild(field("Name", u.full_name));
+      meta.appendChild(field("Phone", u.phone));
+      meta.appendChild(field("Joined", u.created_at));
+      row.appendChild(meta);
+      const actions = document.createElement("div");
+      actions.className = "actions";
+      const del = document.createElement("button");
+      del.className = "delete";
+      del.textContent = "Delete user";
+      del.onclick = async () => {
+        if (!confirm("Delete user " + u.username + "? They will lose access immediately.")) return;
+        try { await api("/api/admin/users/" + u.id, "DELETE"); show("Deleted " + u.username + ".", "ok"); loadAll(); }
+        catch (e) { show(e.message, "err"); }
+      };
+      actions.appendChild(del);
+      row.appendChild(actions);
+      usersBox.appendChild(row);
+    });
+  }
+
+  async function loadAll(silent) {
+    try {
+      const [requests, users] = await Promise.all([
+        api("/api/admin/requests"),
+        api("/api/admin/users")
+      ]);
+      // First load is the baseline — don't notify for requests already there.
+      // After that, any request id we haven't seen is NEW, notify for it.
+      if (seenRequestIds === null) {
+        seenRequestIds = new Set(requests.map((r) => r.id));
+      } else {
+        requests.forEach((r) => {
+          if (!seenRequestIds.has(r.id)) {
+            seenRequestIds.add(r.id);
+            notifyNewRequest(r);
+          }
+        });
+      }
+      renderRequests(requests);
+      renderUsers(users);
+      if (!silent) show("Loaded.", "ok");
+      setPollStatus("Checking every 10s. Last check: " + new Date().toLocaleTimeString() + " — " + requests.length + " pending.");
+    } catch (e) {
+      if (!silent) show(e.message + " — check the token and try again.", "err");
+      else setPollStatus("Last check failed (" + new Date().toLocaleTimeString() + "): " + e.message + " — will retry in 10s. Server/funnel may be down.");
+    }
+  }
+
+  function startPolling() {
+    if (pollTimer) clearInterval(pollTimer);
+    pollTimer = setInterval(() => loadAll(true), 10000);
+    setPollStatus("Checking every 10s. First check done, next in 10s.");
+  }
+
+  document.getElementById("saveToken").onclick = () => {
+    const t = tokenInput.value.trim();
+    if (!t) { show("Paste your admin token first.", "err"); return; }
+    sessionStorage.setItem("zaquitv_admin_token", t);
+    tokenInput.value = "";
+    loadAll();
+    startPolling();
+  };
+
+  document.getElementById("enableNotif").onclick = async () => {
+    if (!window.Notification) { show("This browser doesn't support notifications — the banner + sound will still work.", "err"); return; }
+    const perm = await Notification.requestPermission();
+    show(perm === "granted" ? "Notifications enabled. Leave this tab open and you'll be told when a new request shows up." : "Notifications not allowed — the banner + sound will still work while this tab is open.", perm === "granted" ? "ok" : "err");
+  };
+
+  document.getElementById("refreshNow").onclick = () => loadAll(true);
+
+  // Returning to a saved session? Load straight away.
+  if (token()) { loadAll(); startPolling(); }
+</script>
+</body>
+</html>
